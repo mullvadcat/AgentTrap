@@ -1,25 +1,272 @@
-// Pure createElementNS SVG renderer for session host exploration maps.
+// Pure createElementNS SVG renderers for the AgentTrap SOC Situation Deck.
+// Zero unsafe HTML sinks; strictly declarative DOM construction.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function el(tag, attrs = {}, text = null) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    node.setAttribute(k, String(v));
+  }
+  if (text !== null) node.textContent = String(text);
+  return node;
+}
+
+function riskColor(score, blocked = false) {
+  if (blocked) return '#a78bfa';
+  if (score >= 70) return '#f43f5e';
+  if (score >= 40) return '#f59e0b';
+  return '#22d3ee';
+}
+
+export function renderPostureDonut(svgEl, ratioPct, labelText) {
+  svgEl.replaceChildren();
+  const pct = Math.max(0, Math.min(100, Number(ratioPct) || 0));
+  const r = 52;
+  const cx = 70;
+  const cy = 70;
+  const circ = 2 * Math.PI * r;
+  const dash = (pct / 100) * circ;
+  const color = pct >= 60 ? '#f43f5e' : pct >= 25 ? '#f59e0b' : '#22d3ee';
+
+  svgEl.appendChild(el('circle', {
+    cx, cy, r: r + 8, fill: 'none', stroke: 'rgba(56,189,248,0.14)', 'stroke-width': 1, 'stroke-dasharray': '3 4',
+  }));
+  svgEl.appendChild(el('circle', {
+    cx, cy, r, fill: 'none', stroke: 'rgba(148,163,184,0.16)', 'stroke-width': 10,
+  }));
+  svgEl.appendChild(el('circle', {
+    cx, cy, r,
+    fill: 'none',
+    stroke: color,
+    'stroke-width': 10,
+    'stroke-linecap': 'round',
+    'stroke-dasharray': `${dash.toFixed(2)} ${circ.toFixed(2)}`,
+    transform: `rotate(-90 ${cx} ${cy})`,
+  }));
+  svgEl.appendChild(el('text', {
+    x: cx, y: cy - 3, 'text-anchor': 'middle', fill: '#f8fafc',
+    'font-size': 22, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
+  }, `${pct.toFixed(1)}%`));
+  svgEl.appendChild(el('text', {
+    x: cx, y: cy + 16, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 9.5,
+  }, String(labelText || 'HIGH RISK')));
+}
+
+export function renderTrendChart(svgEl, buckets) {
+  svgEl.replaceChildren();
+  const w = 320;
+  const h = 150;
+  const padL = 28;
+  const padR = 10;
+  const padT = 14;
+  const padB = 26;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+
+  const list = Array.isArray(buckets) ? buckets.slice(-16) : [];
+  if (list.length === 0) {
+    svgEl.appendChild(el('text', {
+      x: w / 2, y: h / 2, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 12,
+    }, 'No timeline data yet'));
+    return;
+  }
+
+  const maxVal = Math.max(4, ...list.map((b) => Number(b.requests) || 0));
+
+  for (let i = 0; i <= 3; i += 1) {
+    const gy = padT + (ph * i) / 3;
+    const tick = Math.round(maxVal * (1 - i / 3));
+    svgEl.appendChild(el('line', {
+      x1: padL, y1: gy, x2: w - padR, y2: gy,
+      stroke: 'rgba(56,189,248,0.12)', 'stroke-width': 1,
+    }));
+    svgEl.appendChild(el('text', {
+      x: padL - 5, y: gy + 3, 'text-anchor': 'end', fill: '#64748b',
+      'font-size': 9, 'font-family': 'ui-monospace, monospace',
+    }, String(tick)));
+  }
+
+  const stepX = list.length === 1 ? 0 : pw / (list.length - 1);
+  const toX = (i) => (list.length === 1 ? padL + pw / 2 : padL + i * stepX);
+  const toY = (v) => padT + ph - (Math.max(0, Number(v) || 0) / maxVal) * ph;
+
+  const reqPts = list.map((b, i) => `${toX(i).toFixed(1)},${toY(b.requests).toFixed(1)}`);
+  const riskPts = list.map((b, i) => `${toX(i).toFixed(1)},${toY(b.high_risk).toFixed(1)}`);
+
+  if (list.length >= 2) {
+    const areaD = `M${toX(0).toFixed(1)},${(padT + ph).toFixed(1)} L${reqPts.join(' L')} L${toX(list.length - 1).toFixed(1)},${(padT + ph).toFixed(1)} Z`;
+    svgEl.appendChild(el('path', { d: areaD, fill: 'rgba(34,211,238,0.14)' }));
+    svgEl.appendChild(el('polyline', {
+      points: reqPts.join(' '), fill: 'none', stroke: '#22d3ee', 'stroke-width': 2, 'stroke-linejoin': 'round',
+    }));
+    svgEl.appendChild(el('polyline', {
+      points: riskPts.join(' '), fill: 'none', stroke: '#f43f5e', 'stroke-width': 1.8, 'stroke-linejoin': 'round',
+    }));
+  }
+
+  list.forEach((b, i) => {
+    svgEl.appendChild(el('circle', {
+      cx: toX(i).toFixed(1), cy: toY(b.requests).toFixed(1), r: 2.6, fill: '#22d3ee',
+    }));
+    if ((b.high_risk || 0) > 0) {
+      svgEl.appendChild(el('circle', {
+        cx: toX(i).toFixed(1), cy: toY(b.high_risk).toFixed(1), r: 2.4, fill: '#f43f5e',
+      }));
+    }
+    const labelEvery = Math.max(1, Math.ceil(list.length / 5));
+    if (i % labelEvery === 0 || i === list.length - 1) {
+      const d = new Date(Number(b.ts) || 0);
+      const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      svgEl.appendChild(el('text', {
+        x: toX(i).toFixed(1), y: h - 8, 'text-anchor': 'middle', fill: '#64748b',
+        'font-size': 8.5, 'font-family': 'ui-monospace, monospace',
+      }, hm));
+    }
+  });
+}
+
+export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}) {
+  svgEl.replaceChildren();
+  const w = 800;
+  const h = 360;
+  const cx = 400;
+  const cy = 180;
+
+  const sources = Array.isArray(topology?.sources) ? topology.sources.slice(0, 8) : [];
+  const hosts = Array.isArray(topology?.hosts) ? topology.hosts.slice(0, 10) : [];
+  const edges = Array.isArray(topology?.edges) ? topology.edges : [];
+
+  // Concentric radar rings
+  for (const r of [64, 118, 168]) {
+    svgEl.appendChild(el('circle', {
+      cx, cy, r, fill: 'none', stroke: 'rgba(56,189,248,0.12)', 'stroke-width': 1,
+      'stroke-dasharray': r === 118 ? '4 6' : 'none',
+    }));
+  }
+  svgEl.appendChild(el('line', { x1: 40, y1: cy, x2: w - 40, y2: cy, stroke: 'rgba(56,189,248,0.06)' }));
+  svgEl.appendChild(el('line', { x1: cx, y1: 24, x2: cx, y2: h - 24, stroke: 'rgba(56,189,248,0.06)' }));
+
+  // Column labels
+  svgEl.appendChild(el('text', { x: 112, y: 22, 'text-anchor': 'middle', fill: '#64748b', 'font-size': 10, 'font-family': 'ui-monospace, monospace' }, 'SOURCE IPs'));
+  svgEl.appendChild(el('text', { x: cx, y: 22, 'text-anchor': 'middle', fill: '#64748b', 'font-size': 10, 'font-family': 'ui-monospace, monospace' }, 'EDGE GATEWAY'));
+  svgEl.appendChild(el('text', { x: 688, y: 22, 'text-anchor': 'middle', fill: '#64748b', 'font-size': 10, 'font-family': 'ui-monospace, monospace' }, 'VIRTUAL HOSTS'));
+
+  // Center Hub
+  svgEl.appendChild(el('circle', { cx, cy, r: 34, fill: 'rgba(34,211,238,0.12)', stroke: '#22d3ee', 'stroke-width': 1.8 }));
+  svgEl.appendChild(el('circle', { cx, cy, r: 22, fill: '#0b182e', stroke: 'rgba(34,211,238,0.6)', 'stroke-width': 1.2 }));
+  svgEl.appendChild(el('text', { x: cx, y: cy - 2, 'text-anchor': 'middle', fill: '#67e8f9', 'font-size': 9.5, 'font-weight': 700, 'font-family': 'ui-monospace, monospace' }, 'TRAP'));
+  svgEl.appendChild(el('text', { x: cx, y: cy + 10, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 8.5, 'font-family': 'ui-monospace, monospace' }, 'EDGE'));
+
+  if (sources.length === 0 && hosts.length === 0) {
+    svgEl.appendChild(el('text', {
+      x: cx, y: cy + 62, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 12,
+    }, 'Waiting for traffic...'));
+    return;
+  }
+
+  const srcPos = new Map();
+  const sSpan = Math.max(1, sources.length);
+  sources.forEach((s, idx) => {
+    const y = Math.round(58 + ((idx + 0.5) / sSpan) * (h - 90));
+    srcPos.set(s.ip, { x: 168, y, risk: s.max_risk || 0, requests: s.requests || 0 });
+  });
+
+  const hostPos = new Map();
+  const hSpan = Math.max(1, hosts.length);
+  hosts.forEach((ho, idx) => {
+    const y = Math.round(52 + ((idx + 0.5) / hSpan) * (h - 82));
+    hostPos.set(ho.host, { x: 632, y, hits: ho.hits || 0 });
+  });
+
+  const maxEdge = Math.max(1, ...edges.map((e) => Number(e.count) || 1));
+
+  // Curves: Source -> Hub
+  sources.forEach((s) => {
+    const p = srcPos.get(s.ip);
+    const col = riskColor(p.risk);
+    const sw = 1.1 + Math.min(2.6, (p.requests / Math.max(1, sources[0]?.requests || 1)) * 2.4);
+    const d = `M${p.x},${p.y} Q${Math.round((p.x + cx) / 2)},${p.y} ${cx - 34},${cy}`;
+    svgEl.appendChild(el('path', { d, fill: 'none', stroke: col, 'stroke-opacity': 0.52, 'stroke-width': sw.toFixed(1) }));
+  });
+
+  // Curves: Hub -> Host
+  const hostAgg = new Map();
+  for (const e of edges) {
+    if (!hostPos.has(e.host)) continue;
+    const prev = hostAgg.get(e.host) || { count: 0, risk: 0 };
+    prev.count += e.count || 0;
+    if ((e.max_risk || 0) > prev.risk) prev.risk = e.max_risk || 0;
+    hostAgg.set(e.host, prev);
+  }
+  hosts.forEach((ho) => {
+    const hp = hostPos.get(ho.host);
+    const meta = hostAgg.get(ho.host) || { count: ho.hits || 1, risk: 0 };
+    const col = riskColor(meta.risk);
+    const sw = 1 + Math.min(2.5, (meta.count / maxEdge) * 2.2);
+    const d = `M${cx + 34},${cy} Q${Math.round((cx + hp.x) / 2)},${hp.y} ${hp.x},${hp.y}`;
+    svgEl.appendChild(el('path', { d, fill: 'none', stroke: col, 'stroke-opacity': 0.4, 'stroke-width': sw.toFixed(1) }));
+  });
+
+  // Draw Source Nodes (clickable)
+  sources.forEach((s) => {
+    const p = srcPos.get(s.ip);
+    const col = riskColor(p.risk);
+    const g = el('g', { class: onSelectIp ? 'topo-node-clickable' : 'topo-node' });
+    g.appendChild(el('rect', {
+      x: 24, y: p.y - 13, width: 144, height: 26, rx: 5,
+      fill: '#0c182d', stroke: col, 'stroke-opacity': 0.72, 'stroke-width': 1.1,
+    }));
+    g.appendChild(el('circle', { cx: p.x, cy: p.y, r: 4.5, fill: col }));
+    g.appendChild(el('text', {
+      x: 34, y: p.y + 3.5, fill: '#f1f5f9', 'font-size': 10.5, 'font-family': 'ui-monospace, monospace',
+    }, String(s.ip).slice(0, 16)));
+    g.appendChild(el('text', {
+      x: 158, y: p.y + 3.5, 'text-anchor': 'end', fill: col, 'font-size': 9.5, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
+    }, String(s.requests)));
+    if (typeof onSelectIp === 'function') {
+      g.addEventListener('click', () => onSelectIp(s.ip));
+    }
+    svgEl.appendChild(g);
+  });
+
+  // Draw Host Nodes
+  hosts.forEach((ho) => {
+    const hp = hostPos.get(ho.host);
+    svgEl.appendChild(el('rect', {
+      x: hp.x, y: hp.y - 11, width: 144, height: 22, rx: 4,
+      fill: '#0b1629', stroke: 'rgba(56,189,248,0.42)', 'stroke-width': 1,
+    }));
+    svgEl.appendChild(el('circle', { cx: hp.x, cy: hp.y, r: 3.5, fill: '#22d3ee' }));
+    svgEl.appendChild(el('text', {
+      x: hp.x + 10, y: hp.y + 3, fill: '#cbd5e1', 'font-size': 10, 'font-family': 'ui-monospace, monospace',
+    }, String(ho.host).slice(0, 16)));
+    svgEl.appendChild(el('text', {
+      x: hp.x + 136, y: hp.y + 3, 'text-anchor': 'end', fill: '#67e8f9', 'font-size': 9, 'font-family': 'ui-monospace, monospace',
+    }, String(ho.hits)));
+  });
+}
 
 export function renderHostMap(svgEl, nodes) {
   svgEl.replaceChildren();
   const list = Array.isArray(nodes) ? nodes.slice(0, 16) : [];
+  const cx = 400;
+  const cy = 180;
   if (list.length === 0) {
-    const empty = document.createElementNS(SVG_NS, 'text');
-    empty.setAttribute('x', '400');
-    empty.setAttribute('y', '120');
-    empty.setAttribute('text-anchor', 'middle');
-    empty.setAttribute('fill', 'currentColor');
-    empty.textContent = 'No nodes';
-    svgEl.appendChild(empty);
+    svgEl.appendChild(el('text', {
+      x: cx, y: cy, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 12,
+    }, 'No nodes'));
     return;
   }
 
-  const cx = 400;
-  const cy = 120;
-  const rx = 280;
-  const ry = 82;
+  for (const r of [70, 130]) {
+    svgEl.appendChild(el('circle', {
+      cx, cy, r, fill: 'none', stroke: 'rgba(56,189,248,0.12)', 'stroke-dasharray': '4 5',
+    }));
+  }
+
+  const rx = 270;
+  const ry = 122;
 
   list.forEach((node, idx) => {
     const angle = (idx / Math.max(1, list.length)) * Math.PI * 2 - Math.PI / 2;
@@ -27,30 +274,31 @@ export function renderHostMap(svgEl, nodes) {
     const y = list.length === 1 ? cy : Math.round(cy + Math.sin(angle) * ry);
 
     if (idx > 0) {
-      const edge = document.createElementNS(SVG_NS, 'line');
-      edge.setAttribute('x1', String(cx));
-      edge.setAttribute('y1', String(cy));
-      edge.setAttribute('x2', String(x));
-      edge.setAttribute('y2', String(y));
-      edge.setAttribute('stroke', 'currentColor');
-      edge.setAttribute('stroke-opacity', '0.25');
-      svgEl.appendChild(edge);
+      svgEl.appendChild(el('line', {
+        x1: cx, y1: cy, x2: x, y2: y,
+        stroke: node.visited ? 'rgba(34,211,238,0.45)' : 'rgba(148,163,184,0.28)',
+        'stroke-width': node.visited ? 1.5 : 1,
+        'stroke-dasharray': node.visited ? 'none' : '3 4',
+      }));
     }
 
-    const circle = document.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('cx', String(x));
-    circle.setAttribute('cy', String(y));
-    circle.setAttribute('r', node.visited ? '10' : '7');
-    circle.setAttribute('fill', node.visited ? '#0969da' : '#8b949e');
-    svgEl.appendChild(circle);
+    svgEl.appendChild(el('circle', {
+      cx: x, cy: y, r: node.visited ? 11 : 7,
+      fill: node.visited ? 'rgba(34,211,238,0.22)' : 'rgba(148,163,184,0.14)',
+      stroke: node.visited ? '#22d3ee' : '#64748b',
+      'stroke-width': node.visited ? 1.8 : 1.1,
+    }));
 
-    const label = document.createElementNS(SVG_NS, 'text');
-    label.setAttribute('x', String(x));
-    label.setAttribute('y', String(y + 22));
-    label.setAttribute('text-anchor', 'middle');
-    label.setAttribute('font-size', '11');
-    label.setAttribute('fill', 'currentColor');
-    label.textContent = String(node.host || '').slice(0, 24);
-    svgEl.appendChild(label);
+    if (node.visited && node.count > 0) {
+      svgEl.appendChild(el('text', {
+        x, y: y + 3, 'text-anchor': 'middle', fill: '#f8fafc',
+        'font-size': 8.5, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
+      }, String(node.count)));
+    }
+
+    svgEl.appendChild(el('text', {
+      x, y: y + 24, 'text-anchor': 'middle', fill: node.visited ? '#e2e8f0' : '#8ea0ba',
+      'font-size': 10.5, 'font-family': 'ui-monospace, monospace',
+    }, String(node.host || '').slice(0, 22)));
   });
 }

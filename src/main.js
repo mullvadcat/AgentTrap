@@ -119,6 +119,7 @@ async function run() {
     manifest,
     secret,
     privateDir: paths.private,
+    dataDir: config.dataDir,
     stateDir: paths.state,
     telemetry,
     clock: systemClock,

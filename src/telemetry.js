@@ -10,6 +10,15 @@ export const MAX_RECENT_PER_SESSION = 80;
 export const MAX_GLOBAL_RECENT = 20_000;
 export const MAX_LEARNED_PATHS = 2_000;
 export const MAX_CLUSTER_IPS = 64;
+export const MAX_SOURCES = 2_000;
+const TIMELINE_BUCKET_MS = 1_800_000; // 30 minutes
+const MAX_TIMELINE_BUCKETS = 48; // 24 hours
+const MAX_RISK_FEED = 40;
+const MAX_SOURCE_SIDS = 256;
+const MAX_SOURCE_PATHS = 16;
+const MAX_SOURCE_HOSTS = 24;
+const MAX_SOURCE_TAGS = 24;
+const MAX_BUCKET_IPS = 512;
 
 const GUEST_SID = '00000000';
 const GENERIC_CALLBACK_ROOTS = new Set([
@@ -85,7 +94,10 @@ export function isUsableCallbackHost(rawHost) {
 
 export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
   const sessions = new Map();
+  const sources = new Map();
+  const timeline = new Map();
   const learnedPaths = new Map();
+  const riskFeed = [];
   const edges = []; // Reversible correlation edges: { aSid, bSid, reason, value }
   const MAX_EDGES = 10_000;
 
@@ -95,6 +107,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
   let globalHostsCount = 0;
   let globalRecentCount = 0;
   const protocolCounts = { http: 0, ssh: 0, redis: 0 };
+  const funnel = {
+    recon_requests: 0,
+    ai_surface_hits: 0,
+    bait_or_canary_hits: 0,
+    mcp_tool_hits: 0,
+    high_risk_hits: 0,
+    blocked_hits: 0,
+  };
 
   function evictOneSession() {
     const oldestKey = sessions.keys().next().value;
@@ -205,38 +225,149 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     learnedPaths.set(key, entry);
   }
 
+  function touchMapCounter(map, key, maxSize) {
+    if (!key) return;
+    const clean = String(key).slice(0, 128);
+    const prev = map.get(clean) || 0;
+    if (prev > 0) {
+      map.delete(clean);
+    } else if (map.size >= maxSize) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+    map.set(clean, prev + 1);
+  }
+
+  function touchSource(ip, { ts, sid, proto, host, path, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, inferred, signals, techniques }) {
+    if (!ip) return;
+    const cleanIp = String(ip).slice(0, 64);
+    let src = sources.get(cleanIp);
+    if (!src) {
+      while (sources.size >= MAX_SOURCES) {
+        const oldest = sources.keys().next().value;
+        sources.delete(oldest);
+      }
+      src = {
+        ip: cleanIp,
+        requests: 0,
+        bytes: 0,
+        sids: new Set(),
+        mcpCalls: 0,
+        maxRisk: 0,
+        highRiskHits: 0,
+        blockedHits: 0,
+        firstSeen: ts,
+        lastSeen: ts,
+        lastPath: '',
+        lastHost: '',
+        lastInferred: null,
+        paths: new Map(),
+        hosts: new Map(),
+        signals: new Set(),
+        techniques: new Set(),
+        protocols: { http: 0, ssh: 0, redis: 0 },
+      };
+    } else {
+      sources.delete(cleanIp);
+      if (ts < src.firstSeen) src.firstSeen = ts;
+      if (ts >= src.lastSeen) src.lastSeen = ts;
+    }
+    src.requests += 1;
+    src.bytes += bytes;
+    src.protocols[proto] = (src.protocols[proto] || 0) + 1;
+    if (sid && src.sids.size < MAX_SOURCE_SIDS) src.sids.add(sid);
+    if (sawMcpTool) src.mcpCalls += 1;
+    if (riskScore > src.maxRisk) src.maxRisk = riskScore;
+    if (isHighRisk) src.highRiskHits += 1;
+    if (isBlocked) src.blockedHits += 1;
+    if (path) {
+      src.lastPath = String(path).slice(0, 160);
+      touchMapCounter(src.paths, path, MAX_SOURCE_PATHS);
+    }
+    if (host) {
+      src.lastHost = String(host).slice(0, 64);
+      touchMapCounter(src.hosts, host, MAX_SOURCE_HOSTS);
+    }
+    if (inferred && typeof inferred === 'object') {
+      src.lastInferred = inferred;
+    }
+    for (const sig of signals) {
+      if (src.signals.size < MAX_SOURCE_TAGS) src.signals.add(String(sig).slice(0, 48));
+    }
+    if (Array.isArray(techniques)) {
+      for (const tech of techniques) {
+        if (src.techniques.size < MAX_SOURCE_TAGS) src.techniques.add(String(tech).slice(0, 48));
+      }
+    }
+    sources.set(cleanIp, src);
+  }
+
+  function touchTimeline(ts, { isHighRisk, sawMcpTool, ip }) {
+    const bucketKey = Math.floor(ts / TIMELINE_BUCKET_MS) * TIMELINE_BUCKET_MS;
+    let b = timeline.get(bucketKey);
+    if (!b) {
+      b = { ts: bucketKey, requests: 0, highRisk: 0, mcpCalls: 0, ips: new Set() };
+      timeline.set(bucketKey, b);
+      while (timeline.size > MAX_TIMELINE_BUCKETS) {
+        const sortedKeys = [...timeline.keys()].sort((a, c) => a - c);
+        timeline.delete(sortedKeys[0]);
+      }
+    }
+    b.requests += 1;
+    if (isHighRisk) b.highRisk += 1;
+    if (sawMcpTool) b.mcpCalls += 1;
+    if (ip && b.ips.size < MAX_BUCKET_IPS) b.ips.add(String(ip).slice(0, 64));
+  }
+
   function ingest(record, { cookieId = null, callbackHost = null, mcpClient = null } = {}) {
     if (!record || typeof record !== 'object') return { linked: false };
     const ts = Number.isFinite(record.ts) ? Math.trunc(record.ts) : Date.now();
     const sid = record.sid && record.sid !== '' ? String(record.sid) : GUEST_SID;
     const proto = record.proto === 'ssh' || record.proto === 'redis' ? record.proto : 'http';
+    const respBytes = Number.isFinite(record.bytes) && record.bytes > 0 ? Math.trunc(record.bytes) : 0;
+    const status = Number(record.status) || 0;
+    const riskScore = Number.isFinite(record.risk?.score) ? record.risk.score : 0;
+    const decision = String(record.risk?.decision || 'allow');
+    const isHighRisk = riskScore >= 70;
+    const isBlocked = decision === 'soft_block' || status === 403 || status === 429;
 
     totalRequests += 1;
-    totalResponseBytes += Number.isFinite(record.bytes) && record.bytes > 0 ? Math.trunc(record.bytes) : 0;
+    totalResponseBytes += respBytes;
     protocolCounts[proto] = (protocolCounts[proto] || 0) + 1;
 
     const s = touchSession(sid, ts);
     s.requests += 1;
-    s.bytes += Number.isFinite(record.bytes) && record.bytes > 0 ? Math.trunc(record.bytes) : 0;
+    s.bytes += respBytes;
     if (record.ip && s.ips.size < MAX_CLUSTER_IPS) {
       s.ips.add(String(record.ip));
     }
 
     const signals = Array.isArray(record.observed?.signals) ? record.observed.signals : [];
     const sawMcpTool = signals.includes('mcp_tool_invoked');
+    const sawAiSurface =
+      signals.includes('agents_md_requested') ||
+      signals.includes('mcp_initialize') ||
+      signals.includes('mcp_list_tools') ||
+      signals.includes('ssrf_metadata_hit');
+    const sawBaitOrCanary =
+      Boolean(record.auth) ||
+      signals.includes('canary_echo') ||
+      signals.includes('stray_token');
+
     if (sawMcpTool) {
       totalMcpCalls += 1;
       s.mcpCalls += 1;
     }
-    if (
-      record.auth ||
-      sawMcpTool ||
-      signals.includes('agents_md_requested') ||
-      signals.includes('canary_echo') ||
-      signals.includes('stray_token')
-    ) {
+    if (sawBaitOrCanary || sawMcpTool || signals.includes('agents_md_requested')) {
       s.baitFollowTurns += 1;
     }
+
+    funnel.recon_requests += 1;
+    if (sawAiSurface) funnel.ai_surface_hits += 1;
+    if (sawBaitOrCanary) funnel.bait_or_canary_hits += 1;
+    if (sawMcpTool) funnel.mcp_tool_hits += 1;
+    if (isHighRisk) funnel.high_risk_hits += 1;
+    if (isBlocked) funnel.blocked_hits += 1;
 
     if (record.inferred && typeof record.inferred === 'object') {
       s.lastInferred = record.inferred;
@@ -244,13 +375,47 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     if (mcpClient && typeof mcpClient === 'object' && mcpClient.name) {
       s.mcpClient = { name: String(mcpClient.name).slice(0, 64), version: String(mcpClient.version || '').slice(0, 32) };
     }
-    if (Number.isFinite(record.risk?.score) && record.risk.score > s.maxRisk) {
-      s.maxRisk = record.risk.score;
+    if (riskScore > s.maxRisk) {
+      s.maxRisk = riskScore;
     }
     if (Array.isArray(record.techniques)) {
       for (const tech of record.techniques) {
         if (s.techniques.size < 32) s.techniques.add(String(tech));
       }
+    }
+
+    touchSource(record.ip, {
+      ts,
+      sid,
+      proto,
+      host: record.host,
+      path: record.path,
+      bytes: respBytes,
+      riskScore,
+      isHighRisk,
+      isBlocked,
+      sawMcpTool,
+      inferred: record.inferred,
+      signals,
+      techniques: record.techniques,
+    });
+    touchTimeline(ts, { isHighRisk, sawMcpTool, ip: record.ip });
+
+    if (riskScore >= 40 || signals.length > 0 || status === 403 || status === 429) {
+      if (riskFeed.length >= MAX_RISK_FEED) riskFeed.shift();
+      riskFeed.push({
+        ts,
+        sid,
+        ip: record.ip ? String(record.ip).slice(0, 64) : '',
+        host: record.host ? String(record.host).slice(0, 64) : '',
+        method: record.method ? String(record.method).slice(0, 12) : '',
+        path: record.path ? String(record.path).slice(0, 160) : '',
+        status,
+        risk: riskScore,
+        decision,
+        client_type: record.inferred?.client_type || null,
+        signals: signals.slice(0, 4).map((x) => String(x).slice(0, 48)),
+      });
     }
 
     markHost(s, record.host, { visited: true, ts });
@@ -373,19 +538,91 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     const writerStats = eventWriter ? eventWriter.getStats() : null;
     const alertStats = alerter ? alerter.getStats() : null;
 
+    const sortedSources = [...sources.values()]
+      .sort((a, b) => b.requests - a.requests || b.maxRisk - a.maxRisk || b.lastSeen - a.lastSeen);
+    const sourcesTop = sortedSources.slice(0, 50).map((src) => ({
+      ip: src.ip,
+      requests: src.requests,
+      sessions: src.sids.size,
+      bytes: src.bytes,
+      mcp_calls: src.mcpCalls,
+      max_risk: src.maxRisk,
+      high_risk_hits: src.highRiskHits,
+      blocked_hits: src.blockedHits,
+      first_seen: src.firstSeen,
+      last_seen: src.lastSeen,
+      last_path: src.lastPath,
+      last_host: src.lastHost,
+      inferred: src.lastInferred,
+      top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
+      hosts_count: src.hosts.size,
+      protocols: { ...src.protocols },
+    }));
+
+    const timelineArr = [...timeline.values()]
+      .sort((a, b) => a.ts - b.ts)
+      .slice(-24)
+      .map((b) => ({
+        ts: b.ts,
+        requests: b.requests,
+        high_risk: b.highRisk,
+        mcp_calls: b.mcpCalls,
+        unique_ips: b.ips.size,
+      }));
+
+    // Build global Source IP -> Host topology graph (bounded top nodes & edges)
+    const topoSources = sortedSources.slice(0, 10).map((src) => ({
+      ip: src.ip,
+      requests: src.requests,
+      max_risk: src.maxRisk,
+      sessions: src.sids.size,
+    }));
+    const hostTotals = new Map();
+    const rawEdges = [];
+    for (const src of sortedSources.slice(0, 10)) {
+      for (const [host, count] of src.hosts.entries()) {
+        hostTotals.set(host, (hostTotals.get(host) || 0) + count);
+        rawEdges.push({ ip: src.ip, host, count, max_risk: src.maxRisk });
+      }
+    }
+    const topoHosts = [...hostTotals.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 14)
+      .map(([host, hits]) => ({ host, hits }));
+    const hostSet = new Set(topoHosts.map((h) => h.host));
+    const topoEdges = rawEdges
+      .filter((e) => hostSet.has(e.host))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 24);
+
     return {
       observed: {
         total_requests: totalRequests,
         total_response_bytes: totalResponseBytes,
         observed_sessions: sessions.size,
+        unique_ips: sources.size,
         linked_sessions: clusters.length + multiIpSoloSessions,
         mcp_calls: totalMcpCalls,
         unique_hosts: globalHostsCount,
+        high_risk_hits: funnel.high_risk_hits,
+        high_risk_ratio: totalRequests > 0 ? Number(((funnel.high_risk_hits / totalRequests) * 100).toFixed(1)) : 0,
+        blocked_hits: funnel.blocked_hits,
+        ai_surface_hits: funnel.ai_surface_hits,
         protocol_counts: { ...protocolCounts },
         dropped_logs: writerStats?.dropped || 0,
         dropped_alerts: alertStats?.dropped || 0,
       },
       estimated: estimateTheoreticalCost(totalBaitTurns),
+      sources_top: sourcesTop,
+      timeline: timelineArr,
+      funnel: { ...funnel },
+      risk_feed: riskFeed.slice(-25).reverse(),
+      global_topology: {
+        sources: topoSources,
+        hosts: topoHosts,
+        edges: topoEdges,
+        linked_clusters: clusters.slice(0, 12),
+      },
       sessions_summary: [...sessions.values()].slice(-50).reverse().map((s) => ({
         sid: s.sid,
         ips: [...s.ips],
@@ -397,6 +634,53 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         max_risk: s.maxRisk,
         duration_ms: Math.max(0, s.lastSeen - s.firstSeen),
       })),
+    };
+  }
+
+  function getSourceDetail(ip) {
+    const cleanIp = String(ip || '').trim();
+    const src = sources.get(cleanIp);
+    if (!src) return null;
+    const memberSessions = [];
+    const recentAll = [];
+    for (const sid of src.sids) {
+      const s = sessions.get(sid);
+      if (!s) continue;
+      memberSessions.push({
+        sid: s.sid,
+        requests: s.requests,
+        bytes: s.bytes,
+        mcp_calls: s.mcpCalls,
+        max_risk: s.maxRisk,
+        inferred: s.lastInferred,
+        last_seen: s.lastSeen,
+      });
+      for (const item of s.recent) {
+        recentAll.push({ sid: s.sid, ...item });
+      }
+    }
+    memberSessions.sort((a, b) => b.last_seen - a.last_seen);
+    recentAll.sort((a, b) => b.ts - a.ts);
+    return {
+      ip: src.ip,
+      requests: src.requests,
+      bytes: src.bytes,
+      mcp_calls: src.mcpCalls,
+      max_risk: src.maxRisk,
+      high_risk_hits: src.highRiskHits,
+      blocked_hits: src.blockedHits,
+      first_seen: src.firstSeen,
+      last_seen: src.lastSeen,
+      last_path: src.lastPath,
+      last_host: src.lastHost,
+      inferred: src.lastInferred,
+      protocols: { ...src.protocols },
+      signals: [...src.signals],
+      techniques: [...src.techniques],
+      top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).map(([p, hits]) => ({ path: p, hits })),
+      hosts: [...src.hosts.entries()].sort((a, b) => b[1] - a[1]).map(([h, hits]) => ({ host: h, hits })),
+      sessions: memberSessions.slice(0, 20),
+      recent: recentAll.slice(0, 40),
     };
   }
 
@@ -446,12 +730,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     getLinkedClusters,
     clearEdges,
     getOverview,
+    getSourceDetail,
     getSessionDetail,
     getMap,
     getLearned,
     getEdgesCount: () => edges.length,
     getStats: () => ({
       sessions: sessions.size,
+      sources: sources.size,
       globalHosts: globalHostsCount,
       globalRecent: globalRecentCount,
       edges: edges.length,

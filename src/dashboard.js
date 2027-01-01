@@ -2,8 +2,10 @@
 // Enforces Host allowlist, method allowlist, strict CSP (no unsafe-inline/eval),
 // Origin + Synchronizer/Double-Submit CSRF checks, sliding session refresh, and zero secret exposure.
 
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAccessManager, isAllowedHost, isOriginAllowed, parseCookies } from './access.js';
@@ -83,11 +85,48 @@ function mergeCookieHeaders(extraHeaders, refreshCookie) {
   return { ...extraHeaders, 'Set-Cookie': list };
 }
 
+function collectRuntimeStats(dataDir) {
+  const mem = process.memoryUsage();
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMemPct = totalMem > 0 ? Number((((totalMem - freeMem) / totalMem) * 100).toFixed(1)) : 0;
+  const load1 = Number((os.loadavg()[0] || 0).toFixed(2));
+  const cpuCores = Math.max(1, os.cpus()?.length || 1);
+  let diskUsedPct = null;
+  let diskAvailGb = null;
+  if (dataDir && typeof fs.statfsSync === 'function') {
+    try {
+      const st = fs.statfsSync(dataDir);
+      const total = st.blocks * st.bsize;
+      const avail = st.bavail * st.bsize;
+      if (total > 0) {
+        diskUsedPct = Number((((total - avail) / total) * 100).toFixed(1));
+        diskAvailGb = Number((avail / 1_073_741_824).toFixed(1));
+      }
+    } catch {
+      // leave null if filesystem stats unavailable
+    }
+  }
+  return {
+    uptime_sec: Math.floor(process.uptime()),
+    rss_mb: Number((mem.rss / 1_048_576).toFixed(1)),
+    rss_budget_mb: 384,
+    heap_mb: Number((mem.heapUsed / 1_048_576).toFixed(1)),
+    cpu_load_1m: load1,
+    cpu_cores: cpuCores,
+    mem_total_mb: Math.round(totalMem / 1_048_576),
+    mem_used_pct: usedMemPct,
+    disk_used_pct: diskUsedPct,
+    disk_avail_gb: diskAvailGb,
+  };
+}
+
 export async function createDashboardServer({
   config,
   manifest,
   secret,
   privateDir,
+  dataDir = null,
   stateDir = null,
   telemetry = null,
   clock = systemClock,
@@ -95,6 +134,7 @@ export async function createDashboardServer({
   bindHost = null,
   listenPort = null,
 }) {
+  const resolvedDataDir = dataDir || (privateDir ? path.dirname(privateDir) : null);
   const access = createAccessManager({
     privateDir,
     secret,
@@ -330,14 +370,31 @@ export async function createDashboardServer({
                 total_requests: 0,
                 total_response_bytes: 0,
                 observed_sessions: 0,
+                unique_ips: 0,
                 linked_sessions: 0,
                 mcp_calls: 0,
                 unique_hosts: 0,
+                high_risk_hits: 0,
+                high_risk_ratio: 0,
+                blocked_hits: 0,
+                ai_surface_hits: 0,
                 protocol_counts: { http: 0, ssh: 0, redis: 0 },
                 dropped_logs: 0,
                 dropped_alerts: 0,
               },
               estimated: { turns: 0, tokens: 0, low_usd: 0, high_usd: 0, disclaimer: '' },
+              sources_top: [],
+              timeline: [],
+              funnel: {
+                recon_requests: 0,
+                ai_surface_hits: 0,
+                bait_or_canary_hits: 0,
+                mcp_tool_hits: 0,
+                high_risk_hits: 0,
+                blocked_hits: 0,
+              },
+              risk_feed: [],
+              global_topology: { sources: [], hosts: [], edges: [], linked_clusters: [] },
               sessions_summary: [],
             };
         sendJson(
@@ -348,10 +405,32 @@ export async function createDashboardServer({
             lang: uiLang,
             csrf: session.csrf,
             manifest,
+            runtime: collectRuntimeStats(resolvedDataDir),
             ...overview,
           },
           authHeaders,
         );
+        return;
+      }
+
+      if (reqPath.startsWith('/api/sources/')) {
+        let rawIp;
+        try {
+          rawIp = decodeURIComponent(reqPath.slice('/api/sources/'.length));
+        } catch {
+          sendJson(res, 400, { error: 'invalid_ip' }, authHeaders);
+          return;
+        }
+        if (!/^[0-9a-fA-F:.\-\/]{3,64}$/.test(rawIp)) {
+          sendJson(res, 400, { error: 'invalid_ip' }, authHeaders);
+          return;
+        }
+        const detail = telemetry ? telemetry.getSourceDetail(rawIp) : null;
+        if (!detail) {
+          sendJson(res, 404, { error: 'not_found' }, authHeaders);
+          return;
+        }
+        sendJson(res, 200, detail, authHeaders);
         return;
       }
 

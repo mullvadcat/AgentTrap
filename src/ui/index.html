@@ -3,86 +3,264 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <meta name="csrf-token" content="__CSRF_TOKEN__">
-  <title>AgentTrap</title>
+  <title>AgentTrap — Situation Deck</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
+<body class="soc-body">
   <header class="topbar">
     <div class="brand">
-      <h1 data-i18n="title">AgentTrap</h1>
-      <small data-i18n="subtitle">Low-Interaction Deception &amp; Telemetry Console</small>
+      <svg class="brand-crest" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 2 28 8v9c0 6.8-5.1 11.7-12 13-6.9-1.3-12-6.2-12-13V8L16 2Z" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <circle cx="16" cy="16" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="16" cy="16" r="2" fill="currentColor"/>
+      </svg>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <h1 data-i18n="title">AGENTTRAP</h1>
+          <span class="live-pill"><span class="live-dot" aria-hidden="true"></span><span id="runBadge"></span></span>
+        </div>
+        <small data-i18n="subtitle">SITUATION DECK · LOW-INTERACTION DECEPTION TELEMETRY</small>
+      </div>
     </div>
+
+    <nav class="deck-tabs" role="tablist" aria-label="Dashboard views">
+      <button type="button" role="tab" id="tabOverview" class="tab-btn" aria-selected="true" data-tab="overview" data-i18n="tabOverview">Overview</button>
+      <button type="button" role="tab" id="tabSources" class="tab-btn" aria-selected="false" data-tab="sources" data-i18n="tabSources">Source IPs</button>
+      <button type="button" role="tab" id="tabSessions" class="tab-btn" aria-selected="false" data-tab="sessions" data-i18n="tabSessions">Sessions</button>
+    </nav>
+
     <div class="actions">
-      <span id="runBadge" class="note"></span>
-      <button type="button" id="newRunBtn" data-i18n="newRun">New Run</button>
-      <button type="button" id="langBtn">中文</button>
-      <button type="button" id="refreshBtn" data-i18n="refresh">Refresh</button>
-      <button type="button" id="logoutBtn" data-i18n="logout">Sign Out</button>
+      <label class="sr-only" for="autoRefreshSelect" data-i18n="autoRefresh">Auto refresh</label>
+      <select id="autoRefreshSelect" class="ctrl-select" aria-label="Auto refresh">
+        <option value="0" data-i18n="refreshOff">Auto: Off</option>
+        <option value="10" data-i18n="refresh10">Auto: 10s</option>
+        <option value="30" selected data-i18n="refresh30">Auto: 30s</option>
+      </select>
+      <button type="button" id="newRunBtn" class="ctrl-btn" data-i18n="newRun">New Run</button>
+      <button type="button" id="langBtn" class="ctrl-btn">中文</button>
+      <button type="button" id="refreshBtn" class="ctrl-btn ctrl-accent" data-i18n="refresh">Refresh</button>
+      <button type="button" id="logoutBtn" class="ctrl-btn" data-i18n="logout">Sign Out</button>
+      <div class="live-clock" id="liveClock" aria-live="off">--:--:--</div>
     </div>
   </header>
 
-  <main class="container">
-    <section class="card">
-      <h2 data-i18n="observedHeading">Directly Observed Metrics</h2>
-      <div class="grid-metrics" id="observedMetrics"></div>
-    </section>
+  <main class="deck-shell">
+    <!-- Panel 1: Situation Deck Overview -->
+    <section id="panelOverview" role="tabpanel" aria-labelledby="tabOverview" class="tab-panel">
+      <div class="hero-strip" id="heroKpis"></div>
 
-    <section class="card">
-      <h2 data-i18n="estimatedHeading">Model-Assumed Theoretical Estimates</h2>
-      <div class="grid-metrics" id="estimatedMetrics"></div>
-      <p class="note" data-i18n="estimateDisclaimer"></p>
-    </section>
+      <div class="deck-grid">
+        <!-- Left Rail -->
+        <div class="deck-col">
+          <section class="panel-card">
+            <div class="panel-head">
+              <h2 data-i18n="postureHeading">Threat Posture</h2>
+              <span class="panel-tag">OVERVIEW</span>
+            </div>
+            <div class="posture-wrap">
+              <svg id="postureSvg" class="posture-svg" viewBox="0 0 140 140" role="img" aria-label="High risk ratio gauge"></svg>
+              <div class="posture-stats" id="postureStats"></div>
+            </div>
+          </section>
 
-    <section class="card">
-      <h2 data-i18n="sessionsHeading">Observed Sessions</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th data-i18n="colSid">Session</th>
-              <th data-i18n="colIps">IPs</th>
-              <th data-i18n="colReqs">Requests</th>
-              <th data-i18n="colMcp">MCP</th>
-              <th data-i18n="colInferred">Inferred Type</th>
-              <th data-i18n="colRisk">Risk</th>
-              <th data-i18n="colAction">Detail</th>
-            </tr>
-          </thead>
-          <tbody id="sessionsBody"></tbody>
-        </table>
+          <section class="panel-card">
+            <div class="panel-head">
+              <h2 data-i18n="trendHeading">Activity Trend</h2>
+              <span class="panel-tag">30M BUCKETS</span>
+            </div>
+            <svg id="trendSvg" class="trend-svg" viewBox="0 0 320 150" role="img" aria-label="Request and high risk trend"></svg>
+          </section>
+
+          <section class="panel-card panel-fill">
+            <div class="panel-head">
+              <h2 data-i18n="feedHeading">High-Risk Feed</h2>
+              <span class="panel-tag">RISK / FEED</span>
+            </div>
+            <div class="feed-list" id="riskFeedList"></div>
+          </section>
+        </div>
+
+        <!-- Center Stage -->
+        <div class="deck-col deck-center">
+          <section class="panel-card stage-card">
+            <div class="panel-head">
+              <h2 id="mapStageTitle" data-i18n="mapHeading">Global Source Topology</h2>
+              <div class="seg-toggle" role="group" aria-label="Map mode">
+                <button type="button" id="mapGlobalBtn" class="seg-btn active" data-i18n="mapGlobal">Topology</button>
+                <button type="button" id="mapSessionBtn" class="seg-btn" data-i18n="mapSession">Session Graph</button>
+              </div>
+            </div>
+            <div class="stage-canvas">
+              <svg id="mapSvg" class="map-svg" viewBox="0 0 800 360" role="img" aria-label="Source IP and virtual host topology"></svg>
+              <div class="stage-callouts">
+                <div class="callout-box">
+                  <span class="callout-label" data-i18n="topSourceLabel">Top Source IP</span>
+                  <span class="callout-val" id="calloutTopIp">—</span>
+                </div>
+                <div class="callout-box">
+                  <span class="callout-label" data-i18n="topPathLabel">Top Probed Path</span>
+                  <span class="callout-val" id="calloutTopPath">—</span>
+                </div>
+              </div>
+            </div>
+            <div class="legend-row">
+              <span class="leg-item"><i class="dot dot-cyan"></i><span data-i18n="legLow">Low (&lt;40)</span></span>
+              <span class="leg-item"><i class="dot dot-amber"></i><span data-i18n="legMed">Medium (40-69)</span></span>
+              <span class="leg-item"><i class="dot dot-crimson"></i><span data-i18n="legHigh">High (≥70)</span></span>
+              <span class="leg-item"><i class="dot dot-violet"></i><span data-i18n="legBlocked">Blocked / 403</span></span>
+            </div>
+          </section>
+
+          <section class="panel-card estimate-card">
+            <div class="panel-head">
+              <h2 data-i18n="estimatedHeading">Model-Assumed Theoretical Estimates</h2>
+              <span class="panel-tag">HYPOTHETICAL</span>
+            </div>
+            <div class="estimate-grid" id="estimatedMetrics"></div>
+            <p class="note" data-i18n="estimateDisclaimer"></p>
+          </section>
+        </div>
+
+        <!-- Right Rail -->
+        <div class="deck-col">
+          <section class="panel-card panel-fill">
+            <div class="panel-head">
+              <h2 data-i18n="topSourcesHeading">Top Source IPs</h2>
+              <span class="panel-tag">RANKED</span>
+            </div>
+            <div class="rank-list" id="topSourcesList"></div>
+          </section>
+
+          <section class="panel-card">
+            <div class="panel-head">
+              <h2 data-i18n="funnelHeading">Interaction Funnel</h2>
+              <span class="panel-tag">KILL-CHAIN</span>
+            </div>
+            <div class="meter-list" id="funnelList"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Bottom Dual Strip -->
+      <div class="bottom-grid">
+        <section class="panel-card">
+          <div class="panel-head">
+            <h2 data-i18n="learnedHeading">Top Probed Paths</h2>
+            <span class="panel-tag">PATHS</span>
+          </div>
+          <div class="meter-list" id="topPathsBars"></div>
+          <details class="compact-details">
+            <summary data-i18n="showPathTable">Show full path table</summary>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Learned paths table">
+              <table>
+                <thead>
+                  <tr>
+                    <th data-i18n="colPath">Path</th>
+                    <th data-i18n="colHits">Hits</th>
+                    <th data-i18n="colOk">2xx/3xx</th>
+                    <th data-i18n="colSignals">Signals</th>
+                  </tr>
+                </thead>
+                <tbody id="learnedBody"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-head">
+            <h2 data-i18n="hostLoadHeading">Runtime &amp; Host Load</h2>
+            <span class="panel-tag">HOST / PROTO</span>
+          </div>
+          <div class="meter-list" id="hostLoadBars"></div>
+          <div class="proto-strip" id="protoStrip"></div>
+        </section>
       </div>
     </section>
 
-    <section class="card">
-      <h2 data-i18n="mapHeading">Exploration Map</h2>
-      <svg id="mapSvg" class="map-svg" viewBox="0 0 800 240" role="img" aria-label="Session host map"></svg>
+    <!-- Panel 2: Full Source IPs View -->
+    <section id="panelSources" role="tabpanel" aria-labelledby="tabSources" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <h2 data-i18n="sourcesViewHeading">Aggregated Source IPs</h2>
+          <div class="filter-bar">
+            <input type="search" id="sourceSearch" class="ctrl-input" data-i18n-placeholder="searchIpPlaceholder" placeholder="Filter IP or path...">
+            <select id="sourceRiskFilter" class="ctrl-select" aria-label="Risk filter">
+              <option value="0" data-i18n="riskAll">All Risks</option>
+              <option value="40" data-i18n="riskMedPlus">Risk ≥ 40</option>
+              <option value="70" data-i18n="riskHighPlus">Risk ≥ 70</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Source IPs table">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colIp">Source IP</th>
+                <th data-i18n="colReqs">Requests</th>
+                <th data-i18n="colSessionsCount">Sessions</th>
+                <th data-i18n="colMcp">MCP</th>
+                <th data-i18n="colBlocked">Blocked</th>
+                <th data-i18n="colMaxRisk">Max Risk</th>
+                <th data-i18n="colLastPath">Last Path</th>
+                <th data-i18n="colInferred">Inferred Type</th>
+                <th data-i18n="colAction">Detail</th>
+              </tr>
+            </thead>
+            <tbody id="sourcesBody"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
-    <section class="card">
-      <h2 data-i18n="learnedHeading">Learned Paths</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th data-i18n="colPath">Path</th>
-              <th data-i18n="colHits">Hits</th>
-              <th data-i18n="colOk">2xx/3xx</th>
-              <th data-i18n="colSignals">Signals</th>
-            </tr>
-          </thead>
-          <tbody id="learnedBody"></tbody>
-        </table>
+    <!-- Panel 3: Full Sessions View -->
+    <section id="panelSessions" role="tabpanel" aria-labelledby="tabSessions" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <h2 data-i18n="sessionsHeading">Observed Sessions</h2>
+          <div class="filter-bar">
+            <input type="search" id="sessionSearch" class="ctrl-input" data-i18n-placeholder="searchSidPlaceholder" placeholder="Filter session or IP...">
+            <select id="sessionRiskFilter" class="ctrl-select" aria-label="Session risk filter">
+              <option value="0" data-i18n="riskAll">All Risks</option>
+              <option value="40" data-i18n="riskMedPlus">Risk ≥ 40</option>
+              <option value="70" data-i18n="riskHighPlus">Risk ≥ 70</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Observed sessions table">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colSid">Session</th>
+                <th data-i18n="colIps">IPs</th>
+                <th data-i18n="colReqs">Requests</th>
+                <th data-i18n="colMcp">MCP</th>
+                <th data-i18n="colInferred">Inferred Type</th>
+                <th data-i18n="colRisk">Risk</th>
+                <th data-i18n="colAction">Detail</th>
+              </tr>
+            </thead>
+            <tbody id="sessionsBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
   </main>
 
-  <dialog id="detailDialog">
-    <h2 id="dialogTitle">Session</h2>
-    <pre id="dialogBody"></pre>
-    <div class="actions">
-      <button type="button" id="closeDialogBtn" data-i18n="close">Close</button>
+  <footer class="deck-footer">
+    <span>AGENTTRAP // SITUATION DECK</span>
+    <span data-i18n="footerNote">Observed telemetry vs. model-assumed estimates · Zero external CDN</span>
+  </footer>
+
+  <dialog id="detailDialog" closedby="any" aria-labelledby="dialogTitle">
+    <div class="dialog-head">
+      <h2 id="dialogTitle">Detail</h2>
+      <button type="button" id="closeDialogBtn" class="ctrl-btn" data-i18n="close">Close</button>
     </div>
+    <div id="dialogSummary" class="dialog-summary"></div>
+    <pre id="dialogBody"></pre>
   </dialog>
 
   <script src="/static/app.js" type="module"></script>

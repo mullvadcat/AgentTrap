@@ -166,6 +166,27 @@ test('dashboard enforces Host, method, CSP, pre-session CSRF, lockout, XSS safet
     assert.equal(ov.status, 200);
     const ovJson = JSON.parse(ov.body);
     assert.equal(ovJson.observed.total_requests, 1);
+    assert.equal(ovJson.observed.unique_ips, 1);
+    assert.equal(ovJson.observed.high_risk_hits, 1);
+    assert.ok(Array.isArray(ovJson.sources_top) && ovJson.sources_top[0].ip === '203.0.113.9');
+    assert.ok(Array.isArray(ovJson.timeline) && ovJson.timeline.length >= 1);
+    assert.ok(ovJson.funnel && ovJson.funnel.recon_requests === 1 && ovJson.funnel.ai_surface_hits === 1);
+    assert.ok(Array.isArray(ovJson.risk_feed) && ovJson.risk_feed.length === 1);
+    assert.ok(ovJson.global_topology && Array.isArray(ovJson.global_topology.sources));
+    assert.ok(ovJson.runtime && typeof ovJson.runtime.rss_mb === 'number');
+
+    const srcUnauth = await rawReq(port, 'GET', '/api/sources/203.0.113.9', { Host: host });
+    assert.equal(srcUnauth.status, 401);
+    const srcOk = await rawReq(port, 'GET', '/api/sources/203.0.113.9', { Host: host, Cookie: sessCookie });
+    assert.equal(srcOk.status, 200);
+    const srcJson = JSON.parse(srcOk.body);
+    assert.equal(srcJson.ip, '203.0.113.9');
+    assert.equal(srcJson.requests, 1);
+    assert.equal(srcJson.max_risk, 75);
+    const srcMissing = await rawReq(port, 'GET', '/api/sources/198.51.100.254', { Host: host, Cookie: sessCookie });
+    assert.equal(srcMissing.status, 404);
+    const srcBad = await rawReq(port, 'GET', '/api/sources/bad!ip', { Host: host, Cookie: sessCookie });
+    assert.equal(srcBad.status, 400);
 
     const det = await rawReq(port, 'GET', '/api/sessions/a1b2c3d4', { Host: host, Cookie: sessCookie });
     assert.equal(det.status, 200);
