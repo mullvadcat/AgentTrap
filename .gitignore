@@ -1,0 +1,18 @@
+# Runtime data, secrets, and logs
+data/
+.env
+.env.*
+!.env.example
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Node.js (kept empty by zero-dependency design, ignored defensively)
+node_modules/
+npm-debug.log*
