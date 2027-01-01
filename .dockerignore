@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+deploy/data
+deploy/shipper-state
+deploy/.env
+deploy/*.conf
+docs
+test
+README*.md
+*.log
+.DS_Store
