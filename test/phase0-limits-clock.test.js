@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { clampPostEpochMs, createFixedClock } from '../src/clock.js';
 import { loadConfig } from '../src/config.js';
-import { createHealthServer } from '../src/main.js';
+import { createDashboardServer } from '../src/main.js';
 import {
   createAllowlistedEventRecord,
   createBoundedJsonlWriter,
@@ -111,10 +111,19 @@ test('initDataLayout persists manifest and epoch across restarts', async () => {
 test('health server binds strictly to 127.0.0.1 and exposes no secrets', async () => {
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'agenttrap-p0-http-'));
   const clock = createFixedClock('2027-01-01T00:00:00.000Z');
-  const { manifest, secret } = await initDataLayout(tmp, { clock, profile: 'freight' });
+  const { paths, manifest, secret } = await initDataLayout(tmp, { clock, profile: 'freight' });
   const config = loadConfig({ DASH_BIND: '127.0.0.1', DASH_PORT: '1' });
   // Override port to ephemeral 0 for safe parallel test execution
-  const server = await createHealthServer({ config: { ...config, dashPort: 0 }, manifest, clock, phase: 0 });
+  const server = await createDashboardServer({
+    config: { ...config, dashPort: 0 },
+    manifest,
+    secret,
+    privateDir: paths.private,
+    clock,
+    phase: 0,
+    bindHost: '127.0.0.1',
+    listenPort: 0,
+  });
   try {
     const addr = server.address();
     assert.equal(addr.address, '127.0.0.1');
@@ -130,7 +139,7 @@ test('health server binds strictly to 127.0.0.1 and exposes no secrets', async (
     assert.equal(json.phase, 0);
     assert.equal(json.epoch, '2027-01-01');
 
-    const bad = await fetch(`http://127.0.0.1:${addr.port}/healthz`, { method: 'POST' });
+    const bad = await fetch(`http://127.0.0.1:${addr.port}/healthz`, { method: 'PUT' });
     assert.equal(bad.status, 405);
   } finally {
     await new Promise((resolve) => server.close(resolve));

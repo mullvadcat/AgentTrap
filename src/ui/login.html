@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="__LANG__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="__CSRF_TOKEN__">
+  <title>AgentTrap — Sign In</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="login-shell">
+    <section class="card login-card">
+      <h1 id="loginTitle">AgentTrap Console</h1>
+      <p class="note" id="loginSub">Enter operator access token</p>
+      <form id="loginForm" autocomplete="off">
+        <div class="field">
+          <label for="tokenInput" id="tokenLabel">Access Token</label>
+          <input id="tokenInput" type="password" required autocomplete="off" spellcheck="false">
+        </div>
+        <button type="submit" class="primary" id="submitBtn">Sign In</button>
+        <p class="error" id="errorMsg" role="alert"></p>
+      </form>
+    </section>
+  </main>
+  <script src="/static/login.js" type="module"></script>
+</body>
+</html>

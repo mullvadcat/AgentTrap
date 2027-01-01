@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="__LANG__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="__CSRF_TOKEN__">
+  <title>AgentTrap</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1 data-i18n="title">AgentTrap</h1>
+      <small data-i18n="subtitle">Low-Interaction Deception &amp; Telemetry Console</small>
+    </div>
+    <div class="actions">
+      <button type="button" id="langBtn">中文</button>
+      <button type="button" id="refreshBtn" data-i18n="refresh">Refresh</button>
+      <button type="button" id="logoutBtn" data-i18n="logout">Sign Out</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2 data-i18n="observedHeading">Directly Observed Metrics</h2>
+      <div class="grid-metrics" id="observedMetrics"></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="estimatedHeading">Model-Assumed Theoretical Estimates</h2>
+      <div class="grid-metrics" id="estimatedMetrics"></div>
+      <p class="note" data-i18n="estimateDisclaimer"></p>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="sessionsHeading">Observed Sessions</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="colSid">Session</th>
+              <th data-i18n="colIps">IPs</th>
+              <th data-i18n="colReqs">Requests</th>
+              <th data-i18n="colMcp">MCP</th>
+              <th data-i18n="colInferred">Inferred Type</th>
+              <th data-i18n="colRisk">Risk</th>
+              <th data-i18n="colAction">Detail</th>
+            </tr>
+          </thead>
+          <tbody id="sessionsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="mapHeading">Exploration Map</h2>
+      <svg id="mapSvg" class="map-svg" viewBox="0 0 800 240" role="img" aria-label="Session host map"></svg>
+    </section>
+  </main>
+
+  <dialog id="detailDialog">
+    <h2 id="dialogTitle">Session</h2>
+    <pre id="dialogBody"></pre>
+    <div class="actions">
+      <button type="button" id="closeDialogBtn" data-i18n="close">Close</button>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>

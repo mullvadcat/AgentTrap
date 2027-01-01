@@ -1,0 +1,345 @@
+// Hardened loopback/internal dashboard backend.
+// Enforces Host allowlist, method allowlist, strict CSP (no unsafe-inline/eval),
+// Origin + Synchronizer/Double-Submit CSRF checks, and zero secret exposure.
+
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createAccessManager, isAllowedHost, isOriginAllowed, parseCookies } from './access.js';
+import { systemClock } from './clock.js';
+import { normalizeLang, resolveLang } from './i18n.js';
+import { resolveWithin } from './storage.js';
+
+const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'ui');
+const STATIC_FILES = Object.freeze({
+  'app.js': 'application/javascript; charset=utf-8',
+  'login.js': 'application/javascript; charset=utf-8',
+  'map.js': 'application/javascript; charset=utf-8',
+  'styles.css': 'text/css; charset=utf-8',
+});
+
+const SECURITY_HEADERS = Object.freeze({
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cache-Control': 'no-store',
+});
+
+function readJsonBody(req, maxBytes = 8_192) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.pause();
+        reject(new Error('BODY_TOO_LARGE'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function sendHtml(res, status, html, extraHeaders = {}, method = 'GET') {
+  const buf = Buffer.from(html, 'utf8');
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': buf.length,
+    ...extraHeaders,
+  });
+  res.end(method === 'HEAD' ? undefined : buf);
+}
+
+export async function createDashboardServer({
+  config,
+  manifest,
+  secret,
+  privateDir,
+  telemetry = null,
+  clock = systemClock,
+  phase = 4,
+  bindHost = null,
+  listenPort = null,
+}) {
+  const access = createAccessManager({
+    privateDir,
+    secret,
+    secureCookieMode: config.dashSecureCookie,
+    clock,
+  });
+  const loginTpl = await fsp.readFile(resolveWithin(UI_DIR, 'login.html'), 'utf8');
+  const indexTpl = await fsp.readFile(resolveWithin(UI_DIR, 'index.html'), 'utf8');
+  let runCounter = 1;
+
+  const server = http.createServer(async (req, res) => {
+    const method = req.method || 'GET';
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'POST') {
+      sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, HEAD, POST' });
+      return;
+    }
+
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const reqPath = parsedUrl.pathname;
+
+    // Internal container healthcheck endpoint (never exposes secrets)
+    if (reqPath === '/healthz' && (method === 'GET' || method === 'HEAD')) {
+      const body = JSON.stringify({
+        status: 'ok',
+        phase,
+        schema_version: manifest.schema_version,
+        world_version: manifest.world_version,
+        profile: manifest.profile,
+        epoch: manifest.epoch,
+        run_id: runCounter,
+        ts: clock.iso(),
+      });
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body, 'utf8'),
+      });
+      res.end(method === 'HEAD' ? undefined : body);
+      return;
+    }
+
+    // Strict DNS rebinding protection via Host allowlist
+    if (!isAllowedHost(req.headers.host)) {
+      sendJson(res, 403, { error: 'invalid_host' });
+      return;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const uiLang = resolveLang({
+      queryLang: parsedUrl.searchParams.get('lang'),
+      cookieLang: cookies.at_lang,
+      envLang: config.dashLang,
+      acceptLanguage: req.headers['accept-language'],
+    });
+    const nowMs = clock.now();
+    const clientIp = String(req.socket?.remoteAddress || '127.0.0.1');
+
+    // Static assets (no auth required for login.js/styles.css)
+    if ((method === 'GET' || method === 'HEAD') && reqPath.startsWith('/static/')) {
+      const file = reqPath.slice('/static/'.length);
+      if (!Object.hasOwn(STATIC_FILES, file)) {
+        sendJson(res, 404, { error: 'not_found' });
+        return;
+      }
+      const content = await fsp.readFile(resolveWithin(UI_DIR, file));
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': STATIC_FILES[file],
+        'Content-Length': content.length,
+      });
+      res.end(method === 'HEAD' ? undefined : content);
+      return;
+    }
+
+    // Login page with pre-session CSRF bootstrap
+    if ((method === 'GET' || method === 'HEAD') && reqPath === '/login') {
+      const { csrf, cookie } = access.createPreLoginCsrf(req);
+      const html = loginTpl.replace('__CSRF_TOKEN__', csrf).replace('__LANG__', uiLang);
+      sendHtml(res, 200, html, { 'Set-Cookie': cookie }, method);
+      return;
+    }
+
+    // Require Origin + application/json on every POST state-changing endpoint
+    if (method === 'POST') {
+      if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
+        sendJson(res, 403, { error: 'invalid_origin' });
+        return;
+      }
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ct.startsWith('application/json')) {
+        sendJson(res, 415, { error: 'unsupported_media_type' });
+        return;
+      }
+    }
+
+    // POST /login
+    if (method === 'POST' && reqPath === '/login') {
+      const rate = access.checkLoginRate(clientIp, nowMs);
+      if (rate.locked) {
+        sendJson(res, 429, { error: 'too_many_attempts' });
+        return;
+      }
+      const csrfHeader = req.headers['x-csrf-token'];
+      if (!access.verifyPreLoginCsrf(req, csrfHeader)) {
+        sendJson(res, 403, { error: 'invalid_csrf' });
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        sendJson(res, 400, { error: 'invalid_json' });
+        return;
+      }
+      const ok = await access.verifyLoginToken(body?.token);
+      if (!ok) {
+        access.recordLoginFailure(clientIp, nowMs);
+        sendJson(res, 401, { error: 'invalid_token' });
+        return;
+      }
+      access.clearLoginFailure(clientIp);
+      const { cookie, csrf } = access.issueSessionCookie(req, nowMs);
+      sendJson(res, 200, { ok: true, csrf, lang: uiLang }, { 'Set-Cookie': cookie });
+      return;
+    }
+
+    // Authenticated routes below
+    const session = access.verifySession(req, nowMs);
+
+    if ((method === 'GET' || method === 'HEAD') && reqPath === '/') {
+      if (!session) {
+        res.writeHead(302, { ...SECURITY_HEADERS, Location: '/login' });
+        res.end();
+        return;
+      }
+      const html = indexTpl.replace('__CSRF_TOKEN__', session.csrf).replace('__LANG__', uiLang);
+      sendHtml(res, 200, html, {}, method);
+      return;
+    }
+
+    if (!session) {
+      sendJson(res, 401, { error: 'unauthorized' });
+      return;
+    }
+
+    if (method === 'POST') {
+      if (!access.verifySessionCsrf(session, req.headers['x-csrf-token'])) {
+        sendJson(res, 403, { error: 'invalid_csrf' });
+        return;
+      }
+
+      if (reqPath === '/logout') {
+        access.revokeSession(session);
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': access.clearSessionCookie(req) });
+        return;
+      }
+
+      if (reqPath === '/api/lang') {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          sendJson(res, 400, { error: 'invalid_json' });
+          return;
+        }
+        const nextLang = normalizeLang(body?.lang);
+        if (!nextLang) {
+          sendJson(res, 400, { error: 'invalid_lang' });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true, lang: nextLang },
+          { 'Set-Cookie': `at_lang=${nextLang}; Path=/; SameSite=Strict` },
+        );
+        return;
+      }
+
+      if (reqPath === '/api/runs') {
+        runCounter += 1;
+        sendJson(res, 200, { ok: true, run_id: runCounter });
+        return;
+      }
+
+      sendJson(res, 404, { error: 'not_found' });
+      return;
+    }
+
+    // Authenticated GET APIs
+    if (reqPath === '/api/overview') {
+      const overview = telemetry
+        ? telemetry.getOverview()
+        : {
+            observed: {
+              total_requests: 0,
+              total_response_bytes: 0,
+              observed_sessions: 0,
+              linked_sessions: 0,
+              mcp_calls: 0,
+              unique_hosts: 0,
+              protocol_counts: { http: 0, ssh: 0, redis: 0 },
+              dropped_logs: 0,
+              dropped_alerts: 0,
+            },
+            estimated: { turns: 0, tokens: 0, low_usd: 0, high_usd: 0, disclaimer: '' },
+            sessions_summary: [],
+          };
+      sendJson(res, 200, {
+        run_id: runCounter,
+        lang: uiLang,
+        csrf: session.csrf,
+        manifest,
+        ...overview,
+      });
+      return;
+    }
+
+    const sessMatch = reqPath.match(/^\/api\/sessions\/([0-9a-f]{8})$/i);
+    if (sessMatch) {
+      const detail = telemetry ? telemetry.getSessionDetail(sessMatch[1].toLowerCase()) : null;
+      if (!detail) {
+        sendJson(res, 404, { error: 'not_found' });
+        return;
+      }
+      sendJson(res, 200, detail);
+      return;
+    }
+
+    const mapMatch = reqPath.match(/^\/api\/map\/([0-9a-f]{8})$/i);
+    if (mapMatch) {
+      const mapData = telemetry ? telemetry.getMap(mapMatch[1].toLowerCase()) : null;
+      if (!mapData) {
+        sendJson(res, 404, { error: 'not_found' });
+        return;
+      }
+      sendJson(res, 200, mapData);
+      return;
+    }
+
+    if (reqPath === '/api/learned') {
+      sendJson(res, 200, telemetry ? telemetry.getLearned() : { items: [] });
+      return;
+    }
+
+    sendJson(res, 404, { error: 'not_found' });
+  });
+
+  const host = bindHost !== null ? bindHost : config.dashBind;
+  const port = listenPort !== null ? listenPort : config.dashPort;
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, resolve);
+  });
+
+  return server;
+}

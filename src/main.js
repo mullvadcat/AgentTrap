@@ -1,11 +1,12 @@
-// AgentTrap main entrypoint (Phase 3: dual-mode HTTP maze + AI surfaces + telemetry + alerts + opt-in TCP).
+// AgentTrap main entrypoint (Phase 4: complete deception maze + hardened bilingual dashboard).
 
-import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ensureDashboardToken } from './access.js';
 import { createAlerter } from './alerts.js';
 import { systemClock } from './clock.js';
 import { loadConfig } from './config.js';
+import { createDashboardServer } from './dashboard.js';
 import { createRedisBaitServer, createSshTarpitServer } from './protocols.js';
 import { createRedactor } from './redactor.js';
 import { createBoundedJsonlWriter, initDataLayout } from './storage.js';
@@ -13,59 +14,7 @@ import { createTelemetry } from './telemetry.js';
 import { createTrapServer } from './trap.js';
 import { createWorld } from './world.js';
 
-export async function createHealthServer({ config, manifest, clock = systemClock, phase = 3 }) {
-  const server = http.createServer((req, res) => {
-    const method = req.method || 'GET';
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY',
-        'Cache-Control': 'no-store',
-        Allow: 'GET, HEAD',
-      });
-      res.end(JSON.stringify({ error: 'method_not_allowed' }));
-      return;
-    }
-
-    const reqPath = (req.url || '/').split('?')[0];
-    if (reqPath === '/healthz') {
-      const body = JSON.stringify({
-        status: 'ok',
-        phase,
-        schema_version: manifest.schema_version,
-        world_version: manifest.world_version,
-        profile: manifest.profile,
-        epoch: manifest.epoch,
-        ts: clock.iso(),
-      });
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY',
-        'Cache-Control': 'no-store',
-        'Content-Length': Buffer.byteLength(body, 'utf8'),
-      });
-      res.end(method === 'HEAD' ? undefined : body);
-      return;
-    }
-
-    res.writeHead(404, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY',
-      'Cache-Control': 'no-store',
-    });
-    res.end(JSON.stringify({ error: 'not_found' }));
-  });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(config.dashPort, config.dashBind, resolve);
-  });
-
-  return server;
-}
+export { createDashboardServer };
 
 async function run() {
   const config = loadConfig(process.env);
@@ -74,6 +23,11 @@ async function run() {
     profile: config.profile,
     trapEpoch: config.trapEpoch,
   });
+
+  const tokInfo = await ensureDashboardToken(paths.private);
+  if (tokInfo.created && process.stdout.isTTY) {
+    process.stdout.write(`[agenttrap] initial dashboard token (shown once): ${tokInfo.token}\n`);
+  }
 
   const redactor = createRedactor(secret);
   const world = createWorld({ secret, epoch, trapLang: config.trapLang });
@@ -106,7 +60,6 @@ async function run() {
   });
   const telemetry = createTelemetry({ eventWriter, alerter });
 
-  // Streaming cold-start hydration (never loads full events.jsonl into memory).
   try {
     await telemetry.hydrateFromFile(path.join(paths.events, 'events.jsonl'), {
       maxLineBytes: config.limits.maxJsonlLineBytes,
@@ -142,17 +95,26 @@ async function run() {
   const redisServer = config.enableRedisBait
     ? await createRedisBaitServer({ config, world, clock: systemClock, onEvent: onProtoEvent, bindHost: trapBind })
     : null;
-  const healthServer = await createHealthServer({ config, manifest, clock: systemClock, phase: 3 });
 
-  const hAddr = healthServer.address();
+  const dashServer = await createDashboardServer({
+    config,
+    manifest,
+    secret,
+    privateDir: paths.private,
+    telemetry,
+    clock: systemClock,
+    phase: 4,
+  });
+
+  const hAddr = dashServer.address();
   const tAddr = trapServer.address();
   process.stdout.write(
-    `[agenttrap] phase=3 ready profile=${manifest.profile} epoch=${manifest.epoch} trap=http://${tAddr.address}:${tAddr.port} health=http://${hAddr.address}:${hAddr.port}/healthz ssh=${Boolean(sshServer)} redis=${Boolean(redisServer)}\n`,
+    `[agenttrap] phase=4 ready profile=${manifest.profile} epoch=${manifest.epoch} trap=http://${tAddr.address}:${tAddr.port} dashboard=http://${hAddr.address}:${hAddr.port} ssh=${Boolean(sshServer)} redis=${Boolean(redisServer)}\n`,
   );
 
   const shutdown = async () => {
     trapServer.close();
-    healthServer.close();
+    dashServer.close();
     if (sshServer) sshServer.close();
     if (redisServer) redisServer.close();
     await eventWriter.close();

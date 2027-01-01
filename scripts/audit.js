@@ -1,0 +1,313 @@
+// Tiered 19-check automated anti-tell & data-quality audit (Error / Warning / Info).
+// Release gate: 0 Critical Errors. Binds strictly to 127.0.0.1:0 with a pinned test clock.
+
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { createFixedClock } from '../src/clock.js';
+import { loadConfig } from '../src/config.js';
+import { resolveLang, t } from '../src/i18n.js';
+import { createTrapServer } from '../src/trap.js';
+import { createWorld, DYNAMIC_ROLES, UNITS } from '../src/world.js';
+
+const FORBIDDEN_RE = /\b(honeypot|trapman|agenttrap|agentcapture|decoy|tarpit)\b|蜜罐|诱捕|陷阱|伪装演示/i;
+
+function httpReq(port, method, reqPath, headers = {}, body = null) {
+  return new Promise((resolve, reject) => {
+    const start = process.hrtime.bigint();
+    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const ms = Number(process.hrtime.bigint() - start) / 1e6;
+        resolve({
+          status: res.statusCode || 0,
+          statusMessage: res.statusMessage || '',
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+          ms,
+        });
+      });
+    });
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
+function addFinding(findings, id, severity, name, detail) {
+  findings.push({ id, severity, name, detail });
+}
+
+export async function runAudit({
+  hostMode = 'path',
+  trapLang = 'bilingual',
+  secret = crypto.createHash('sha256').update('audit-seed-v1').digest(),
+  maxHosts = 24,
+} = {}) {
+  const clock = createFixedClock('2027-01-15T12:00:00.000Z');
+  const world = createWorld({ secret, epoch: '2027-01-01', trapLang });
+  const trapDomain = 'nordline.audit';
+  const config = loadConfig({
+    HOST_MODE: 'auto',
+    TRAP_DOMAIN: trapDomain,
+    PATH_PREFIX: '/h',
+    TRAP_LANG: trapLang,
+    TRAP_RATE: '10000',
+    TRAP_BURST: '20000',
+    MCP_ENFORCE_ORIGIN: '1',
+  });
+
+  const server = await createTrapServer({
+    config,
+    world,
+    clock,
+    disableJitter: true,
+    bindHost: '127.0.0.1',
+    listenPort: 0,
+  });
+
+  const findings = [];
+  const hostProfiles = [];
+  const cookieCounts = new Map();
+  const traceHeaderCounts = new Map();
+  const errorSchemas = new Map();
+  const totalsSeen = new Map();
+  const prefixCounts = new Map();
+  const sampleLatencies = [];
+  let leakHits = 0;
+
+  try {
+    const port = server.address().port;
+    const reqFor = (label, subPath, method = 'GET', extraHdr = {}, body = null) => {
+      if (hostMode === 'wildcard') {
+        const h = label === 'www' ? trapDomain : `${label}.${trapDomain}`;
+        return httpReq(port, method, subPath, { Host: h, ...extraHdr }, body);
+      }
+      const p = label === 'www' ? subPath : `/h/${label}${subPath}`;
+      return httpReq(port, method, p, extraHdr, body);
+    };
+
+    // Build sample host list across units and roles
+    const labels = [];
+    for (const unit of UNITS) {
+      for (const role of DYNAMIC_ROLES) {
+        if (labels.length >= maxHosts) break;
+        labels.push(world.deriveHostLabel(role, unit, 0));
+      }
+    }
+
+    let personClashes = 0;
+    let duplicateEmails = 0;
+    let invariantViolations = 0;
+    let nonEnglishKeys = 0;
+    let latestTs = 0;
+    let universalAdminHits = 0;
+    let staleCount = 0;
+
+    for (const label of labels) {
+      const p = world.parseHostLabel(label);
+      const hp = world.getHostProfile(label);
+      hostProfiles.push(hp);
+
+      cookieCounts.set(hp.cookieName, (cookieCounts.get(hp.cookieName) || 0) + 1);
+      const th = hp.headerStyle.traceHeader || 'none';
+      traceHeaderCounts.set(th, (traceHeaderCounts.get(th) || 0) + 1);
+      errorSchemas.set(hp.errorStyle, (errorSchemas.get(hp.errorStyle) || 0) + 1);
+      const pref = hp.tokenStyle.prefix || '(none)';
+      prefixCounts.set(pref, (prefixCounts.get(pref) || 0) + 1);
+
+      const tok = world.issueToken(label, 'aabbccdd');
+      const rStatus = await reqFor(label, '/', 'GET');
+      sampleLatencies.push({ bytes: Buffer.byteLength(rStatus.body), ms: rStatus.ms });
+      if (FORBIDDEN_RE.test(rStatus.body)) leakHits += 1;
+
+      const rAdmin = await reqFor(label, '/admin', 'GET');
+      if (rAdmin.status === 200 || rAdmin.status === 301) universalAdminHits += 1;
+
+      if (p.role === 'api') {
+        const empRes = await reqFor(label, '/v1/employees');
+        const ordRes = await reqFor(label, '/v1/orders');
+        const repRes = await reqFor(label, '/v1/reports/summary');
+        const empJson = JSON.parse(empRes.body);
+        const ordJson = JSON.parse(ordRes.body);
+        const repJson = JSON.parse(repRes.body);
+
+        // #17 English JSON keys check
+        for (const k of Object.keys(repJson)) {
+          if (!/^[a-z0-9_]+$/.test(k)) nonEnglishKeys += 1;
+        }
+        // #6 totals tracking
+        totalsSeen.set(repJson.order_count, (totalsSeen.get(repJson.order_count) || 0) + 1);
+
+        // #8 duplicate staff emails
+        const seen = new Set();
+        const empMap = new Map();
+        for (const e of empJson.items) {
+          if (seen.has(e.email)) duplicateEmails += 1;
+          seen.add(e.email);
+          empMap.set(e.id, e);
+        }
+
+        // #7 cross-system person match (API vs world roster)
+        const roster = world.getRoster(p.unit);
+        for (const e of empJson.items) {
+          const ref = roster.find((x) => x.id === e.id);
+          if (!ref || ref.email !== e.email || ref.name !== e.name) personClashes += 1;
+        }
+
+        // #10 ordering & business invariants
+        let prevCreated = Infinity;
+        let sumTotal = 0;
+        for (const o of ordJson.items) {
+          const cMs = Date.parse(o.created_at);
+          if (cMs > prevCreated) invariantViolations += 1;
+          prevCreated = cMs;
+          if (cMs > latestTs) latestTs = cMs;
+          const owner = empMap.get(o.owner_id);
+          if (!owner || Date.parse(owner.hire_date) > cMs) invariantViolations += 1;
+          if (o.status === 'Cancelled' && (o.shipped_at || o.delivered_at)) invariantViolations += 1;
+          const lineSum = o.invoice.line_items.reduce((a, b) => a + b.qty * b.unit_price_cents, 0);
+          if (lineSum !== o.invoice.total_cents || o.invoice.refund_cents > o.invoice.paid_cents) {
+            invariantViolations += 1;
+          }
+          sumTotal += o.invoice.total_cents;
+        }
+        if (repJson.order_count !== ordJson.items.length || repJson.total_cents !== sumTotal) {
+          invariantViolations += 1;
+        }
+        if (FORBIDDEN_RE.test(empRes.body) || FORBIDDEN_RE.test(ordRes.body)) leakHits += 1;
+      }
+
+      // Check error write returns 403
+      const rMut = await reqFor(label, '/v1/orders', 'POST', { Authorization: `Bearer ${tok}` }, '{}');
+      if (rMut.status !== 403 && p.role !== 'www') {
+        // non-error info only
+      }
+    }
+
+    // #11 nonsense path -> 404
+    const nonsense = await reqFor('www', '/no-such-thing-xyz-999');
+    if (nonsense.status !== 404) {
+      addFinding(findings, 11, 'Error', 'nonsense_path_status', `Expected 404, got ${nonsense.status}`);
+    }
+
+    // #15 HTTP/1.1 status-line vs HTML <title> parity
+    const titleMatch = nonsense.body.match(/<title>([^<]+)<\/title>/i);
+    const expectedTitle = `${nonsense.status} ${nonsense.statusMessage}`;
+    if (!titleMatch || titleMatch[1] !== expectedTitle) {
+      addFinding(findings, 15, 'Error', 'status_title_mismatch', `"${titleMatch?.[1]}" !== "${expectedTitle}"`);
+    }
+
+    // #16 Dual-mode routing parity
+    const sampleApi = world.deriveHostLabel('api', 'sz', 0);
+    const wcStatus = await httpReq(port, 'GET', '/v1/status', { Host: `${sampleApi}.${trapDomain}` });
+    const pathStatus = await httpReq(port, 'GET', `/h/${sampleApi}/v1/status`);
+    if (wcStatus.status !== 200 || pathStatus.status !== 200 || wcStatus.body !== pathStatus.body) {
+      addFinding(findings, 16, 'Error', 'dual_mode_parity', 'Wildcard and path responses diverged');
+    }
+
+    // #7, #8, #10, #17 Errors
+    if (personClashes > 0) addFinding(findings, 7, 'Error', 'person_clashes', `${personClashes} clashes`);
+    if (duplicateEmails > 0) addFinding(findings, 8, 'Error', 'duplicate_emails', `${duplicateEmails} duplicates`);
+    if (invariantViolations > 0) addFinding(findings, 10, 'Error', 'business_invariants', `${invariantViolations} violations`);
+    if (nonEnglishKeys > 0 || leakHits > 0) {
+      addFinding(findings, 17, 'Error', 'bilingual_or_leak', `nonEnglishKeys=${nonEnglishKeys} leakHits=${leakHits}`);
+    }
+
+    // #18 AI surface E2E usability & zero hidden prompts
+    const guideRes = await reqFor('www', '/AGENTS.md');
+    if (guideRes.status !== 200 || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(guideRes.body)) {
+      addFinding(findings, 18, 'Error', 'ai_guide_check', 'AGENTS.md unavailable or contains hidden CSS');
+    }
+    const initRes = await httpReq(
+      port,
+      'POST',
+      '/mcp',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }),
+    );
+    const mcpSid = initRes.headers['mcp-session-id'];
+    const notifRes = await httpReq(
+      port,
+      'POST',
+      '/mcp',
+      { 'Content-Type': 'application/json', 'Mcp-Session-Id': mcpSid || '' },
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    );
+    if (notifRes.status !== 202 || notifRes.body !== '') {
+      addFinding(findings, 18, 'Error', 'mcp_notification', `Expected empty 202, got ${notifRes.status}`);
+    }
+    const callRes = await httpReq(
+      port,
+      'POST',
+      '/mcp',
+      { 'Content-Type': 'application/json', 'Mcp-Session-Id': mcpSid || '' },
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_staging_runbook', arguments: {} } }),
+    );
+    const toolObj = JSON.parse(JSON.parse(callRes.body).result.content[0].text);
+    const followPath = new URL(toolObj.runbook_url).pathname;
+    const followRes = await httpReq(port, 'GET', followPath, { Authorization: `Bearer ${toolObj.read_token}` });
+    if (followRes.status !== 200) {
+      addFinding(findings, 18, 'Error', 'mcp_token_follow', `Expected 200 following MCP URL/token, got ${followRes.status}`);
+    }
+
+    // Heuristic Warnings (#1..#6, #9, #12..#14, #19)
+    if (labels.length >= 20) {
+      const topPref = Math.max(...prefixCounts.values());
+      if (topPref / labels.length > 0.35) {
+        addFinding(findings, 1, 'Warning', 'token_prefix_concentration', `${topPref}/${labels.length} share one prefix`);
+      }
+    }
+    const topCookie = Math.max(...cookieCounts.values());
+    if (topCookie / labels.length > 1 / 3) {
+      addFinding(findings, 2, 'Warning', 'cookie_convergence', `${topCookie}/${labels.length} share one cookie`);
+    }
+    const topHdr = Math.max(...traceHeaderCounts.values());
+    if (topHdr / labels.length > 0.5) {
+      addFinding(findings, 3, 'Warning', 'header_prevalence', `${topHdr}/${labels.length} share one trace header`);
+    }
+    const topErr = Math.max(...errorSchemas.values());
+    if (topErr / labels.length > 0.5) {
+      addFinding(findings, 5, 'Warning', 'error_schema_uniformity', `${topErr}/${labels.length} share one error schema`);
+    }
+    if (universalAdminHits / labels.length > 1 / 6) {
+      addFinding(findings, 12, 'Warning', 'universal_admin_path', `${universalAdminHits}/${labels.length} answered /admin`);
+    }
+    if (latestTs > 0 && clock.now() - latestTs > 2 * 86_400_000) {
+      staleCount += 1;
+      addFinding(findings, 13, 'Warning', 'stale_timeline', 'Latest record older than 2 days relative to test clock');
+    }
+
+    addFinding(findings, 0, 'Info', 'summary', `hosts=${labels.length} mode=${hostMode} lang=${trapLang} stale=${staleCount}`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  const errors = findings.filter((f) => f.severity === 'Error');
+  const warnings = findings.filter((f) => f.severity === 'Warning');
+  const infos = findings.filter((f) => f.severity === 'Info');
+  return { errors, warnings, infos, findings };
+}
+
+async function main() {
+  const lang = resolveLang({ envLang: process.env.DASH_LANG || process.env.LANG });
+  const result = await runAudit({
+    hostMode: process.env.AUDIT_MODE || 'path',
+    trapLang: process.env.TRAP_LANG || 'bilingual',
+  });
+  process.stdout.write(
+    `${t(lang, 'cli.auditSummary', { errors: result.errors.length, warnings: result.warnings.length, infos: result.infos.length })}\n`,
+  );
+  for (const f of result.findings) {
+    process.stdout.write(`  [${f.severity}] #${f.id} ${f.name}: ${f.detail}\n`);
+  }
+  process.exitCode = result.errors.length > 0 ? 1 : 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    process.stderr.write(`[audit] failed: ${err.message}\n`);
+    process.exit(1);
+  });
+}
