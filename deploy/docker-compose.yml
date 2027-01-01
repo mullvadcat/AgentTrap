@@ -55,7 +55,9 @@ services:
         condition: service_healthy
 
   agenttrap:
-    build: ..
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     image: agenttrap:local
     user: "10001:10001"
     read_only: true
