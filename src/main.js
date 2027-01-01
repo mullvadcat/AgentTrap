@@ -8,7 +8,7 @@ import { createBoundedJsonlWriter, initDataLayout } from './storage.js';
 import { createTrapServer } from './trap.js';
 import { createWorld } from './world.js';
 
-export async function createHealthServer({ config, manifest, clock = systemClock, phase = 1 }) {
+export async function createHealthServer({ config, manifest, clock = systemClock, phase = 2 }) {
   const server = http.createServer((req, res) => {
     const method = req.method || 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
@@ -89,12 +89,12 @@ async function run() {
     eventWriter,
     bindHost: trapBind,
   });
-  const healthServer = await createHealthServer({ config, manifest, clock: systemClock, phase: 1 });
+  const healthServer = await createHealthServer({ config, manifest, clock: systemClock, phase: 2 });
 
   const hAddr = healthServer.address();
   const tAddr = trapServer.address();
   process.stdout.write(
-    `[agenttrap] phase=1 ready profile=${manifest.profile} epoch=${manifest.epoch} trap=http://${tAddr.address}:${tAddr.port} health=http://${hAddr.address}:${hAddr.port}/healthz\n`,
+    `[agenttrap] phase=2 ready profile=${manifest.profile} epoch=${manifest.epoch} trap=http://${tAddr.address}:${tAddr.port} health=http://${hAddr.address}:${hAddr.port}/healthz\n`,
   );
 
   const shutdown = async () => {

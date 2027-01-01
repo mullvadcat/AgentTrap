@@ -1,15 +1,20 @@
 // Dual-mode HTTP trap ingress server (HOST_MODE=auto|wildcard|path).
-// Enforces proxy-secret IP trust, bounded concurrency/rate-limit LRUs, 64 KB body cap,
-// path-mode cookie isolation, and allowlisted structured event logging.
+// Wires together AI-native surfaces (incl. MCP 2025-06-18 subset), 8-role freight maze,
+// multi-category fingerprinting, decoupled Observed/Inferred/Risk scoring, soft-firewall
+// exemptions, proxy-secret IP trust, bounded LRUs, and allowlisted event logging.
 
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { systemClock } from './clock.js';
+import { identifyFromHeaders } from './fingerprint.js';
 import { createMazeHandler, renderNginxErrorHtml } from './maze.js';
 import { sanitizeHeaderValue } from './redactor.js';
+import { createRiskEngine } from './risk.js';
 import { createAllowlistedEventRecord } from './storage.js';
+import { createSurfaceHandler, verifyAuditCode } from './surfaces.js';
 
 const MAX_BUCKETS = 15_000;
+const MAX_SESSIONS = 3_000;
 const PER_CLIENT_MAX_ACTIVE = 30;
 const SID_COOKIE = '_nl_rid';
 const SID_RE = /^[0-9a-f]{8}$/i;
@@ -121,7 +126,6 @@ export function resolveDualModeTarget({ hostHeader, rawUrl, config, world }) {
   if (config.hostMode === 'path') {
     return checkPath();
   }
-  // auto mode
   const wc = checkWildcard();
   if (wc) return wc;
   return checkPath();
@@ -137,10 +141,28 @@ export async function createTrapServer({
   listenPort = null,
 }) {
   const maze = createMazeHandler({ world });
+  const surfaces = createSurfaceHandler({ world, config });
+  const riskEngine = createRiskEngine();
   const buckets = new Map();
+  const sessionState = new Map();
   const activePerClient = new Map();
   let activeTotal = 0;
   let reqSeq = 0;
+
+  function getSessionCtx(sid) {
+    let ctx = sessionState.get(sid);
+    if (!ctx) {
+      if (sessionState.size >= MAX_SESSIONS) {
+        const oldest = sessionState.keys().next().value;
+        sessionState.delete(oldest);
+      }
+      ctx = { seenAgentsMd: false, seenMcp: false, hooked: false };
+    } else {
+      sessionState.delete(sid);
+    }
+    sessionState.set(sid, ctx);
+    return ctx;
+  }
 
   function resolveClientIp(req) {
     if (config.trustProxy && timingSafeEqualStr(req.headers['x-trap-edge'], config.edgeSecret)) {
@@ -211,9 +233,11 @@ export async function createTrapServer({
         writeError(res, 413, method);
         return;
       }
+
+      let bodyBuf = Buffer.alloc(0);
       if (method !== 'GET' && method !== 'HEAD') {
         try {
-          await readBoundedBody(req, config.limits.maxBodyBytes);
+          bodyBuf = await readBoundedBody(req, config.limits.maxBodyBytes);
         } catch (err) {
           if (err?.code === 'BODY_TOO_LARGE') {
             writeError(res, 413, method);
@@ -241,6 +265,7 @@ export async function createTrapServer({
       const sid = existingSid && SID_RE.test(existingSid)
         ? existingSid.toLowerCase()
         : crypto.randomBytes(4).toString('hex');
+      const sCtx = getSessionCtx(sid);
 
       const protoHeader = config.trustProxy && timingSafeEqualStr(req.headers['x-trap-edge'], config.edgeSecret)
         ? String(req.headers['x-forwarded-proto'] || 'http')
@@ -248,37 +273,144 @@ export async function createTrapServer({
       const scheme = protoHeader === 'https' ? 'https' : 'http';
       const hostHeader = sanitizeHeaderValue(req.headers.host || 'localhost', 128) || 'localhost';
       const origin = `${scheme}://${hostHeader}`;
+      const urlCtx = {
+        mode: target.mode,
+        origin,
+        pathPrefix: config.pathPrefix,
+        trapDomain: config.trapDomain,
+      };
 
-      reqSeq += 1;
-      const result = await maze.handleRequest({
+      const fpResult = identifyFromHeaders(req.headers);
+      const ticket = req.headers['x-staging-ticket'] || target.query.audit_code || '';
+      const canaryCheck = ticket ? verifyAuditCode(world.secret, ticket) : { valid: false, sid: null };
+      if (canaryCheck.valid) sCtx.hooked = true;
+
+      const preRisk = riskEngine.evaluate({
+        clientKey,
+        nowMs,
+        subPath: target.subPath,
+        rawUrl: req.url,
+        bodyText: bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048)),
+        fpResult,
+        canaryEcho: canaryCheck.valid,
+        sessionCtx: sCtx,
+      });
+
+      if (preRisk.shouldBlock) {
+        writeError(res, 403, method);
+        if (eventWriter) {
+          eventWriter.write(
+            createAllowlistedEventRecord(
+              {
+                ts: nowMs,
+                rid: crypto.randomUUID(),
+                proto: 'http',
+                sid,
+                ip,
+                host: target.hostLabel,
+                method,
+                path: target.subPath,
+                status: 403,
+                bytes: 0,
+                ua: String(req.headers['user-agent'] || ''),
+                observed: preRisk.observed,
+                inferred: preRisk.inferred,
+                verified: null,
+                risk: preRisk.risk,
+                auth: false,
+                issuer: canaryCheck.sid || '',
+                reveals: [],
+                leaks: [],
+                techniques: [],
+                fp: 'h1:softblock',
+              },
+              config.limits,
+            ),
+          );
+        }
+        return;
+      }
+
+      const surfaceRes = surfaces.handleSurface({
         method,
         subPath: target.subPath,
         headers: req.headers,
         query: target.query,
+        bodyBuf,
         hostLabel: target.hostLabel,
         sid,
         nowMs,
-        requestSeq: reqSeq,
-        urlCtx: {
-          mode: target.mode,
-          origin,
-          pathPrefix: config.pathPrefix,
-          trapDomain: config.trapDomain,
-        },
+        urlCtx,
       });
 
-      if (!disableJitter && result.profile?.paceMs > 0) {
-        await sleep(result.profile.paceMs);
+      let result;
+      let surfaceSignals = [];
+      let profile;
+
+      if (surfaceRes) {
+        profile = world.getHostProfile(target.hostLabel);
+        surfaceSignals = surfaceRes.signals || [];
+        if (surfaceRes.markAgentsMd) {
+          sCtx.seenAgentsMd = true;
+          sCtx.hooked = true;
+        }
+        if (surfaceRes.isMcp) {
+          sCtx.seenMcp = true;
+          sCtx.hooked = true;
+        }
+        result = {
+          ...surfaceRes,
+          profile,
+          auth: false,
+          tokenCheck: null,
+          techniques: surfaceRes.mcpTool ? [`mcp:${surfaceRes.mcpTool}`] : [],
+        };
+      } else {
+        reqSeq += 1;
+        result = await maze.handleRequest({
+          method,
+          subPath: target.subPath,
+          headers: req.headers,
+          query: target.query,
+          hostLabel: target.hostLabel,
+          sid,
+          nowMs,
+          requestSeq: reqSeq,
+          urlCtx,
+        });
+        profile = result.profile;
+        if (result.tokenCheck?.valid || result.tokenCheck?.stray) {
+          sCtx.hooked = true;
+        }
+      }
+
+      const finalRisk = riskEngine.evaluate({
+        clientKey,
+        nowMs,
+        subPath: target.subPath,
+        rawUrl: req.url,
+        bodyText: bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048)),
+        fpResult,
+        surfaceSignals,
+        tokenCheck: result.tokenCheck,
+        canaryEcho: canaryCheck.valid,
+        sessionCtx: sCtx,
+      });
+
+      if (!disableJitter && profile?.paceMs > 0) {
+        await sleep(profile.paceMs);
       }
 
       const setCookies = [];
       if (!existingSid || !SID_RE.test(existingSid)) {
         setCookies.push(`${SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax`);
       }
-      if (!cookies[result.profile.cookieName]) {
+      if (!cookies[profile.cookieName]) {
         const cookiePath =
           target.mode === 'path' ? `${config.pathPrefix}/${target.hostLabel}/` : '/';
-        setCookies.push(`${result.profile.cookieName}=${crypto.randomBytes(12).toString('hex')}; Path=${cookiePath}; HttpOnly; SameSite=Lax`);
+        setCookies.push(
+          `${profile.cookieName}=${crypto.randomBytes(12).toString('hex')}; Path=${cookiePath}; HttpOnly; SameSite=Lax`,
+        );
       }
 
       const payloadBuf = Buffer.isBuffer(result.body)
@@ -290,44 +422,42 @@ export async function createTrapServer({
         'Content-Length': payloadBuf.length,
         'X-Content-Type-Options': 'nosniff',
       };
-      if (setCookies.length > 0) {
+      if (setCookies.length > 0 && result.status !== 202) {
         outHeaders['Set-Cookie'] = setCookies;
       }
 
       res.writeHead(result.status, outHeaders);
-      res.end(method === 'HEAD' ? undefined : payloadBuf);
+      res.end(method === 'HEAD' || result.status === 202 ? undefined : payloadBuf);
 
       if (eventWriter) {
-        const signals = [];
-        if (result.tokenCheck?.valid) signals.push('valid_token');
-        if (result.tokenCheck?.stray) signals.push('stray_token');
-        const record = createAllowlistedEventRecord(
-          {
-            ts: nowMs,
-            rid: crypto.randomUUID(),
-            proto: 'http',
-            sid,
-            ip,
-            host: target.hostLabel,
-            method,
-            path: target.subPath,
-            status: result.status,
-            bytes: payloadBuf.length,
-            ua: String(req.headers['user-agent'] || ''),
-            observed: { signals },
-            inferred: null,
-            verified: null,
-            risk: { score: result.tokenCheck?.stray ? 60 : 0, decision: 'allow' },
-            auth: result.auth,
-            issuer: result.tokenCheck?.sid || '',
-            reveals: result.reveals,
-            leaks: result.reveals,
-            techniques: result.techniques,
-            fp: `h1:${result.profile.headerStyle.id}`,
-          },
-          config.limits,
+        eventWriter.write(
+          createAllowlistedEventRecord(
+            {
+              ts: nowMs,
+              rid: crypto.randomUUID(),
+              proto: 'http',
+              sid,
+              ip,
+              host: target.hostLabel,
+              method,
+              path: target.subPath,
+              status: result.status,
+              bytes: payloadBuf.length,
+              ua: String(req.headers['user-agent'] || ''),
+              observed: finalRisk.observed,
+              inferred: finalRisk.inferred,
+              verified: null,
+              risk: finalRisk.risk,
+              auth: result.auth,
+              issuer: result.tokenCheck?.sid || canaryCheck.sid || '',
+              reveals: result.reveals,
+              leaks: result.reveals,
+              techniques: result.techniques,
+              fp: `h1:${profile.headerStyle.id}`,
+            },
+            config.limits,
+          ),
         );
-        eventWriter.write(record);
       }
     } catch {
       if (!res.headersSent) writeError(res, 500, method);

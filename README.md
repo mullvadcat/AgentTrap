@@ -21,8 +21,8 @@ Read the full architecture & specification: 👉 **[English System Design (docs/
 | **Security Boundaries, Directory Split & Fixed-Clock Test Harness (Phase 0)** | ✅ | ✅ | ✅ |
 | **Deterministic Core, `freight` MVP Business Invariants & Dual-Mode Routing (Phase 1)** | ✅ | ✅ | ✅ |
 | **Dual-Plane Bilingual Support (Control Plane + Trap Regional Realism)** | ✅ | ✅ | ✅ |
-| **MCP Streamable HTTP (`2025-06-18`) Core Subset** | 🟡 | ⏳ | ⏳ |
-| **Observed/Inferred Telemetry & Risk Engine (Phase 2)** | 🟡 | ⏳ | ⏳ |
+| **MCP Streamable HTTP (`2025-06-18`) Core Subset** | ✅ | ✅ | ✅ |
+| **Observed/Inferred Telemetry & Risk Engine (Phase 2)** | ✅ | ✅ | ✅ |
 | **Network Isolation, Separate-UID Alerter & SSRF Guard (Phase 0 / 3)** | 🟡 | ⏳ | ⏳ |
 | **1 GB VPS Fit, Streaming Replay & 24h Soak Benchmarks (Phase 4)** | ✅ | ⏳ | ⏳ |
 
@@ -86,7 +86,7 @@ flowchart LR
 
 ## Known Limitations
 
-- Only **Phase 0** (security/storage baseline) and **Phase 1** (deterministic `freight` maze core) are implemented so far; AI surfaces, dashboard UI, and full deployment validation remain pending.
+- **Phase 0** (security/storage baseline), **Phase 1** (deterministic `freight` maze core), and **Phase 2** (AI surfaces, MCP `2025-06-18` core subset, 30+ fingerprints, decoupled risk engine) are implemented; dashboard UI, isolated alerter, TCP tarpits, and 24h soak benchmarks remain pending.
 - Client/AI classification is heuristic inference, not validated ground-truth identity probability.
 - Actual client LLM usage and billing cannot be directly observed; theoretical token/USD figures are model-assumed ranges only.
 - Bounded alert queues (10 MB) and async log queues may drop records under sustained overload (surfaced via `dropped_alerts` / `dropped` counters).
