@@ -449,9 +449,9 @@ output      = <visual_prefix><encode(masked_body || mac_tag)>
 计划兼容 MCP Streamable HTTP (`2025-06-18`) 核心子集（非全量实现，互操作性以标准客户端实测为准）：
 
 - **`initialize`**：
-  - 捕获 `params.clientInfo`（`name`、`version`）、协商 **`MCP-Protocol-Version`**；兼容客户端携带 `Accept: application/json, text/event-stream`；
+  - 捕获 `params.clientInfo`（`name`、`version`），并在 JSON-RPC `params.protocolVersion` / `result.protocolVersion` 中完成版本协商；后续 HTTP 请求校验客户端携带的 **`MCP-Protocol-Version`** 请求头（不支持的版本返回 HTTP **`400`**）；兼容客户端携带 `Accept: application/json, text/event-stream`；
   - 响应头返回绑定会话 `sid` 水印的 **`Mcp-Session-Id`**（支持会话过期与无效会话返回 `404` 提示重新初始化），响应体返回 `serverInfo` 与 `capabilities: { tools: {}, resources: {} }`。
-- **`Origin` 处理策略**：默认记录异常 `Origin` 作为遥测信号而不硬拒绝（避免公网探测时误拦截非标工具）；本地或严格实验环境可设置 **`MCP_ENFORCE_ORIGIN=1`** 启用白名单校验。
+- **`Origin` 处理策略**：默认开启 **`MCP_ENFORCE_ORIGIN=1`**（符合 `2025-06-18` 规范：无 `Origin` 的命令行/非浏览器客户端正常通过；携带非法 `Origin` 的请求直接拒绝）；仅在明确需要接收非标浏览器实验探测时显式设为 `0`。
 - **`notifications/initialized`（及所有无 `id` 通知）**：返回 **`202 Accepted` 且响应体为空**。
 - **`tools/list` / `tools/call`**：返回 4 个业务自洽的只读/运维工具及其绑定 `sid` 的确定性迷宫结果（真实可访问的 `url`、`token`、`audit_code`）。
 - **方法与错误响应**：`GET /mcp` 返回 **`405 Method Not Allowed`**；规范返回 JSON-RPC 标准错误码（`-32600 Invalid Request`、`-32601 Method not found`、`-32602 Invalid params`）。
@@ -460,19 +460,22 @@ output      = <visual_prefix><encode(masked_body || mac_tag)>
 
 ```text
 data/
-├── private/          # 0700, 10001:10001 (secret, dashboard-token, epoch)
+├── private/          # 0700, 10001:10001 (secret, dashboard-token, epoch, manifest.json)
 ├── events/           # 0700, 10001:10001 (events.jsonl 分片, 150 MB 封顶)
 ├── capture/          # 0700, 10001:10001 (可选尽力脱敏抓包, 500 MB / 7 天 TTL)
 ├── state/            # 0700, 10001:10001 (state.json 精简快照, < 5 MB)
 ├── archives/         # 0700, 10001:10001 (reset.sh 归档, 最多 2 份 / 200 MB)
-└── alerts/           # 0750, 10001:10002 (alerts.jsonl + alerts.jsonl.1, 10 MB 封顶)
+└── alerts/           # 2750 (SGID), 10001:10002 (alerts.jsonl & .1 显式 0640, 10 MB 封顶)
 shipper-state/        # 0700, 10002:10002 (checkpoint.json)
 ```
+
+> **SGID 属组继承与显式文件权限**：`data/alerts/` 必须启用 SGID 位（`chmod 2750`），确保 `agenttrap`（UID `10001`）创建与轮转的 `alerts.jsonl` / `alerts.jsonl.1` 继承属组 `10002` 并显式设置为 `0640`，让 `alert-shipper`（UID `10002`）始终可读且不可写。单条尺寸与异步背压上限统一在 `src/config.js` 的 `limits` 中冻结（`maxUaLen=512`、`maxPathLen=1024`、`maxMcpArgBytes=16384`、`maxMcpDepth=8`、`maxJsonlLineBytes=16384`、`maxLogQueueBytes=4MB`、`maxAlertBytes=4096`）。
 
 #### 1. 结构化事件日志 `data/events/events.jsonl`（严格字段白名单，硬封顶 150 MB）
 默认 `TRAP_CAPTURE=0` 时仅记录**允许字段列表内的结构化元数据**，不保存原始 `Cookie`、`Authorization` 或请求 Body：
 ```json
 {
+  "schema_version": 1,
   "ts": 1798806520123,
   "rid": "9f8c2a1e-4b3a-4d1c-8e21-0b9a1c3d5e7f",
   "proto": "http",
@@ -484,8 +487,10 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
   "status": 200,
   "bytes": 1420,
   "ua": "claude-cli/1.0.22",
-  "agent": { "key": "claude_code", "label": "Claude Code", "confidence": 0.93 },
-  "risk": { "score": 85, "decision": "tarpit", "signals": ["ai_agent_ua_detected", "mcp_follow_up"] },
+  "observed": { "signals": ["ua_match", "mcp_tool_invoked"] },
+  "inferred": { "client_type": "coding_agent", "client_key": "claude_code", "identity_confidence": 0.93, "ruleset_version": 1 },
+  "verified": null,
+  "risk": { "score": 85, "decision": "tarpit" },
   "auth": true,
   "issuer": "a1b2c3d4",
   "reveals": ["db-eu-9c102f"],
@@ -528,7 +533,7 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
 | `TRAP_BURST` | int | `80` | 单客户端令牌桶突发上限 |
 | `TRAP_CAPTURE` | bool | `0` | `0` \| `1`，是否启用 500 MB / 7 天 TTL 尽力脱敏抓包 |
 | `TRAP_EDGE_SECRET` | string | 必填(反代) | Nginx 与 `trap.js` 共享密钥（用于校验 `X-Trap-Edge` 后信任 `X-Real-IP`） |
-| `MCP_ENFORCE_ORIGIN` | bool | `0` | `0` \| `1`，默认仅记录异常 `Origin` 为遥测；`1` 开启严格校验 |
+| `MCP_ENFORCE_ORIGIN` | bool | `1` | `1`（默认，符合 `2025-06-18`）拒绝非法 `Origin`（无 `Origin` 的 CLI 放行）；`0` 仅记遥测 |
 | `ENABLE_SSH_TARPIT` | bool | `0` | `0` \| `1`，是否启用 `:2222` SSH 慢速拖延 |
 | `MAX_SSH_CONNS` | int | `64` | SSH Tarpit 并发连接硬上限 |
 | `ENABLE_REDIS_BAIT` | bool | `0` | `0` \| `1`，是否启用 `:63790` Redis RESP 诱饵 |
@@ -573,39 +578,40 @@ networks:
 services:
   nginx:
     image: nginx:alpine
-    # 跳过官方 entrypoint 向 /etc/nginx/conf.d/default.conf 的写入，确保 read_only 正常启动
-    # （亦可替换为 nginxinc/nginx-unprivileged:alpine）
-    command: ["nginx", "-g", "daemon off;"]
+    # 必须覆写 entrypoint（而非 command），防止 Alpine /docker-entrypoint.sh 写入 read_only 根文件系统
+    entrypoint: ["nginx", "-g", "daemon off;"]
     read_only: true
     cap_drop: ["ALL"]
     cap_add: ["NET_BIND_SERVICE", "CHOWN", "SETGID", "SETUID"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 64m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     ports:
       - "80:80"
-      - "443:443"             # 纯 IP 无证书 HTTP-only 模式可移除此映射与下方证书挂载
-      - "2222:2222"           # 可选：SSH Tarpit（stream 开启 proxy_protocol on + limit_conn）
-      - "63790:63790"         # 可选：Redis 诱饵（stream 开启 proxy_protocol on + limit_conn）
-      - "127.0.0.1:9091:9091" # 面板仅暴露在宿主机回环（nginx 必须透传 Host $http_host）
+      - "443:443"             # 纯 IP 无证书 HTTP-only 模式使用 nginx.http-only.conf 并移除 443
+      - "127.0.0.1:9091:9091" # 可选 TCP 端口（:2222/:63790）仅经 deploy/docker-compose.tcp.yml 显式启用
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      # - /etc/letsencrypt:/etc/letsencrypt:ro  # 有域名签发 TLS 证书时取消注释
     networks: [public_edge, trap_internal]
     tmpfs: ["/var/cache/nginx:size=16m", "/var/run:size=4m"]
 
   agenttrap:
-    build: ../
-    user: "10001:10001"     # 宿主机按第 5.4 节预建分层目录并设置 0700 / 0750 权限
+    build: ..
+    image: agenttrap:local
+    user: "10001:10001"     # 宿主机按第 5.4 节预建分层目录（alerts/ 设 2750 SGID）
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 64
     mem_limit: 384m
-    memswap_limit: 512m     # 避免 V8 GC 频繁换出到 Swap 造成秒级卡顿
+    memswap_limit: 512m
     cpus: "0.85"
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     environment:
-      - DASH_BIND=0.0.0.0   # 仅在 trap_internal 内部可达，外网与非回环端口均不可直连
-    networks: [trap_internal] # 不连接 public_edge
+      - DASH_BIND=0.0.0.0
+      - TRUST_PROXY=1
+      - TRAP_EDGE_SECRET=${TRAP_EDGE_SECRET:?TRAP_EDGE_SECRET is required}
+    networks: [trap_internal]
     volumes:
       - ./data/private:/app/data/private:rw
       - ./data/events:/app/data/events:rw
@@ -615,18 +621,20 @@ services:
       - ./data/alerts:/app/data/alerts:rw
     tmpfs: ["/tmp:noexec,nosuid,size=8m"]
 
-  # 可选：仅通过 profiles: ["alerts"] 显式开启，独立 UID 10002 且仅能读取 alerts/
   alert-shipper:
     profiles: ["alerts"]
+    image: agenttrap:local
+    entrypoint: ["node", "scripts/alert-shipper.js"]
     user: "10002:10002"
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 48m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     networks: [public_edge]
     volumes:
-      - ./data/alerts:/app/alerts:ro         # 最小权限只读挂载！无法访问 secret/events/capture
-      - ./shipper-state:/app/state:rw        # 独立状态卷（10002:10002），存 checkpoint.json
+      - ./data/alerts:/app/alerts:ro
+      - ./shipper-state:/app/state:rw
 ```
 
 > **Nginx 关键反代配置要求**：① 面板 `location /` (`:9091`) 必须显式配置 `proxy_set_header Host $http_host;` 与 `proxy_set_header X-Forwarded-Proto $scheme;`（否则默认改为 `agenttrap:9091` 会被 `Host` 白名单拒绝 `403`）；② HTTP 迷宫无条件覆写 `proxy_set_header X-Real-IP $remote_addr;` 并注入 `proxy_set_header X-Trap-Edge "<TRAP_EDGE_SECRET>";`；③ TCP `stream` 块开启 `proxy_protocol on;` 与按源 IP/总量 `limit_conn`。
@@ -675,9 +683,9 @@ services:
    - 检测现有 Swap（`swapon --show`）：**若已启用 ≥ 1 GB Swap（如已有 4 GB Swap），直接复用并跳过创建 `/swapfile`**；否则创建 1 GB `/swapfile`。建议设置 `vm.swappiness=10` 以优先保留活跃 V8 堆在物理内存。
    - 预先创建分层数据与状态目录并设置最小属主权限：
      - `data/private`、`data/events`、`data/capture`、`data/state`、`data/archives` → `chown 10001:10001`、`chmod 700`
-     - `data/alerts` → `chown 10001:10002`、`chmod 750`
+     - `data/alerts` → `chown 10001:10002`、`chmod 2750`（SGID，新建与轮转文件显式 `0640`）
      - `shipper-state` → `chown 10002:10002`、`chmod 700`
-   - 开启 UFW：仅放行 `22/tcp`（建议限定运维 IP）、`80/tcp`、`443/tcp`（以及可选的 `2222/tcp`、`63790/tcp`），**严禁放行 `9091/tcp`**；并添加宿主机防火墙规则阻断 `trap_internal` 网段主动访问宿主机网桥端口。
+   - 开启 UFW：仅放行 `22/tcp`（建议限定运维 IP）、`80/tcp`、`443/tcp`（以及可选的 `2222/tcp`、`63790/tcp`），**严禁放行 `9091/tcp`**；由于 Docker 发布端口可能绕过 UFW INPUT 链，默认 Compose 不暴露可选 TCP 端口，并在宿主机通过 `iptables INPUT` / `DOCKER-USER` 阻断 `br-agenttrap`（`trap_internal`）主动访问宿主机网桥端口。
 2. **域名、证书与语言模式选择**：
    - **有闲置域名 + Cloudflare**：将 `@` 与 `*` A 记录设为 **DNS Only（灰云）** 指向 VPS（避免橙云代理隐藏真实攻击者 IP 和 TLS 指纹），Certbot DNS-01 签发泛域名证书并只读挂载 `/etc/letsencrypt:/etc/letsencrypt:ro`，续签 hook 执行 `docker compose exec nginx nginx -s reload`，`HOST_MODE=auto`。
    - **纯 IP / 单域名测试**：无需泛域名证书，使用 HTTP-only 版 `nginx.conf`（仅监听 `80` 并移除 `443` 映射与证书挂载），`HOST_MODE=auto` 自动走 `/h/<label>/...` 路径虚拟主机模式，立即可用。

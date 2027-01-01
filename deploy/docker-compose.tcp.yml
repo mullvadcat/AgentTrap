@@ -1,0 +1,14 @@
+# Opt-in override to expose lightweight TCP tarpit listeners (:2222 SSH, :63790 Redis).
+# Usage:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tcp.yml up -d
+
+services:
+  nginx:
+    ports:
+      - "2222:2222"
+      - "63790:63790"
+
+  agenttrap:
+    environment:
+      - ENABLE_SSH_TARPIT=1
+      - ENABLE_REDIS_BAIT=1

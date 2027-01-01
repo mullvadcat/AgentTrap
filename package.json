@@ -1,0 +1,16 @@
+{
+  "name": "agenttrap",
+  "version": "0.1.0",
+  "description": "Low-interaction, zero-dependency, bilingual network deception and automated-client behavior research system",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js",
+    "test:phase0": "node --test test/phase0-*.test.js"
+  }
+}

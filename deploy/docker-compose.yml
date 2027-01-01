@@ -1,0 +1,144 @@
+# AgentTrap hardened layered-isolation Compose stack (Phase 0 baseline)
+# Optional TCP tarpits (:2222 / :63790) are intentionally omitted here; enable via:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tcp.yml up -d
+# Optional outbound webhook shipper (UID 10002, alerts/ RO only) uses profile "alerts":
+#   docker compose -f deploy/docker-compose.yml --profile alerts up -d
+
+networks:
+  public_edge:
+    driver: bridge
+  trap_internal:
+    driver: bridge
+    internal: true
+    # Evaluate on supported Docker Engine versions (block container-to-host bridge access):
+    # driver_opts:
+    #   com.docker.network.bridge.gateway_mode_ipv4: isolated
+    driver_opts:
+      com.docker.network.bridge.name: br-agenttrap
+
+services:
+  nginx:
+    image: nginx:alpine
+    # Override entrypoint directly so Alpine's /docker-entrypoint.sh never writes
+    # into /etc/nginx/conf.d/default.conf under read_only: true.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["NET_BIND_SERVICE", "CHOWN", "SETGID", "SETUID"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    cpus: "0.25"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "127.0.0.1:9091:9091"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # Uncomment when TLS certificates are provisioned:
+      # - /etc/letsencrypt:/etc/letsencrypt:ro
+    networks: [public_edge, trap_internal]
+    tmpfs:
+      - "/var/cache/nginx:size=16m,mode=0755"
+      - "/var/run:size=4m,mode=0755"
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /var/run/nginx.pid && kill -0 $$(cat /var/run/nginx.pid)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      agenttrap:
+        condition: service_healthy
+
+  agenttrap:
+    build: ..
+    image: agenttrap:local
+    user: "10001:10001"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 384m
+    memswap_limit: 512m
+    cpus: "0.85"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - NODE_OPTIONS=--max-old-space-size=256
+      - TRAP_DATA_DIR=/app/data
+      - HOST_MODE=${HOST_MODE:-auto}
+      - TRAP_DOMAIN=${TRAP_DOMAIN:-}
+      - PATH_PREFIX=${PATH_PREFIX:-/h}
+      - TRAP_PROFILE=${TRAP_PROFILE:-freight}
+      - TRAP_LANG=${TRAP_LANG:-en}
+      - TRAP_EPOCH=${TRAP_EPOCH:-}
+      - TRAP_PORT=8080
+      - DASH_PORT=9091
+      - DASH_BIND=0.0.0.0
+      - DASH_LANG=${DASH_LANG:-auto}
+      - DASH_SECURE_COOKIE=${DASH_SECURE_COOKIE:-auto}
+      - TRUST_PROXY=1
+      - TRAP_EDGE_SECRET=${TRAP_EDGE_SECRET:?TRAP_EDGE_SECRET is required}
+      - MCP_ENFORCE_ORIGIN=${MCP_ENFORCE_ORIGIN:-1}
+      - TRAP_MAX_ACTIVE=${TRAP_MAX_ACTIVE:-150}
+      - TRAP_RATE=${TRAP_RATE:-25}
+      - TRAP_BURST=${TRAP_BURST:-80}
+      - TRAP_CAPTURE=${TRAP_CAPTURE:-0}
+      - ENABLE_SSH_TARPIT=${ENABLE_SSH_TARPIT:-0}
+      - MAX_SSH_CONNS=${MAX_SSH_CONNS:-64}
+      - ENABLE_REDIS_BAIT=${ENABLE_REDIS_BAIT:-0}
+      - MAX_REDIS_CONNS=${MAX_REDIS_CONNS:-32}
+      - ALERT_LANG=${ALERT_LANG:-en}
+    networks: [trap_internal]
+    volumes:
+      - ./data/private:/app/data/private:rw
+      - ./data/events:/app/data/events:rw
+      - ./data/capture:/app/data/capture:rw
+      - ./data/state:/app/data/state:rw
+      - ./data/archives:/app/data/archives:rw
+      - ./data/alerts:/app/data/alerts:rw
+    tmpfs:
+      - "/tmp:noexec,nosuid,size=8m"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9091/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  alert-shipper:
+    profiles: ["alerts"]
+    image: agenttrap:local
+    entrypoint: ["node", "scripts/alert-shipper.js"]
+    user: "10002:10002"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 48m
+    cpus: "0.15"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - ALERTS_DIR=/app/alerts
+      - STATE_DIR=/app/state
+      - ALERT_LANG=${ALERT_LANG:-en}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+    networks: [public_edge]
+    volumes:
+      # Least-privilege mount: UID 10002 can ONLY read alerts/, never secret/events/capture/state.
+      - ./data/alerts:/app/alerts:ro
+      - ./shipper-state:/app/state:rw

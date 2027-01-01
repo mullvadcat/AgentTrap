@@ -18,7 +18,7 @@ Read the full architecture & specification: 👉 **[English System Design (docs/
 
 | Capability | Design | Implementation | Verification |
 |---|---|---|---|
-| **Security Boundaries, Directory Split & Fixed-Clock Test Harness (Phase 0)** | ✅ | ⏳ | ⏳ |
+| **Security Boundaries, Directory Split & Fixed-Clock Test Harness (Phase 0)** | ✅ | ✅ | ✅ |
 | **Deterministic Core, `freight` MVP Business Invariants & Dual-Mode Routing (Phase 1)** | ✅ | ⏳ | ⏳ |
 | **Dual-Plane Bilingual Support (Control Plane + Trap Regional Realism)** | ✅ | ⏳ | ⏳ |
 | **MCP Streamable HTTP (`2025-06-18`) Core Subset** | 🟡 | ⏳ | ⏳ |
@@ -32,7 +32,7 @@ Read the full architecture & specification: 👉 **[English System Design (docs/
 
 | Dimension | AgentCapture (Strengths Adopted) | Trapman (Core Foundation) | **AgentTrap (Design Targets)** |
 |---|---|---|---|
-| **Runtime Stack** | Python / FastAPI / ORM (~70k LoC, 2–4 GB RAM) | Pure Node.js 20+ ESM, 0 deps (~6k LoC, runs in 1 GB) | **Pure Node.js 20+ ESM, 0 runtime npm deps (target ~4,500–6,500 LoC, unverified)** |
+| **Runtime Stack** | Python / FastAPI / ORM (~70k LoC, 2–4 GB RAM) | Pure Node.js 20+ ESM, 0 deps (~6k LoC, runs in 1 GB) | **Pure Node.js 20+ ESM, 0 runtime npm dependencies** |
 | **Maze Engine** | Static hot-app facades + optional local LLM | Single `secret` derives 48k+ virtual hosts & crypto puzzles | **Deterministic corporate maze (`freight` MVP + business invariants + core `/handover/` puzzles)**, 0 DB / 0 LLM |
 | **Dual-Mode Routing** | Single-host path routing | Requires wildcard DNS `*.domain` | **`HOST_MODE=auto\|path\|wildcard`** (auto-routes via `/h/<label>/...` on bare IPs) |
 | **Bilingual Design** | Bilingual EN/ZH console & bait templates | English-only dashboard; English-centric trap copy | **Dual-plane bilingual**: Control plane (`en`/`zh-CN`) + Trap regional realism (`TRAP_LANG=en\|zh-CN\|bilingual`) |
@@ -83,6 +83,14 @@ flowchart LR
   7. VPS deployment runbook, verification plan & **Phase 0 → Phase 4** security-first roadmap
 
 ---
+
+## Known Limitations
+
+- Only the **Phase 0** security, storage, and harness baseline is implemented so far; this project does not yet provide production security guarantees or full deception services.
+- Client/AI classification is heuristic inference, not validated ground-truth identity probability.
+- Actual client LLM usage and billing cannot be directly observed; theoretical token/USD figures are model-assumed ranges only.
+- Bounded alert queues (10 MB) and async log queues may drop records under sustained overload (surfaced via `dropped_alerts` / `dropped` counters).
+- Synthetic corporate data has not been calibrated against real enterprise datasets; real resource consumption depends on host environment and traffic load.
 
 ## Security & Compliance Notice
 

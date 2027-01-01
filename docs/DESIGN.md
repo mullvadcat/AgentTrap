@@ -393,8 +393,8 @@ output      = <visual_prefix><encode(masked_body || mac_tag)>
 
 Plans compatibility with a **core subset of MCP Streamable HTTP (`2025-06-18`)** (interoperability validated against standard clients):
 
-- `initialize`: Captures `params.clientInfo.{name, version}`, negotiates **`MCP-Protocol-Version`**, accepts `Accept: application/json, text/event-stream`, returns **`Mcp-Session-Id`** bound to `sid` (expired/unknown sessions return `404` prompting re-initialization) plus `serverInfo` & `capabilities: { tools: {}, resources: {} }`.
-- **`Origin` Policy**: Anomalous `Origin` headers are **logged as telemetry signals by default** (avoiding false drops of non-browser probes); strict allowlist enforcement is opt-in via **`MCP_ENFORCE_ORIGIN=1`**.
+- `initialize`: Captures `params.clientInfo.{name, version}` and negotiates `protocolVersion` in JSON-RPC `params`/`result`; subsequent HTTP requests validate the client's **`MCP-Protocol-Version`** header (returning HTTP **`400`** for unsupported versions); accepts `Accept: application/json, text/event-stream`; returns **`Mcp-Session-Id`** bound to `sid` (expired/unknown sessions return `404` prompting re-initialization) plus `serverInfo` & `capabilities: { tools: {}, resources: {} }`.
+- **`Origin` Policy**: **`MCP_ENFORCE_ORIGIN=1` by default** (spec-compliant with `2025-06-18`: non-browser clients omitting `Origin` pass normally; invalid `Origin` headers are rejected); set `0` only for non-standard browser lab probing.
 - `notifications/initialized` (and all id-less notifications): Returns **`202 Accepted` with an empty body**.
 - `tools/list` & `tools/call`: Serves 4 realistic ops tools returning deterministic maze URLs & watermarked tokens bound to `sid`.
 - `GET /mcp` returns **`405 Method Not Allowed`**; JSON-RPC errors return `-32600` (Invalid Request), `-32601` (Method not found), and `-32602` (Invalid params).
@@ -403,18 +403,21 @@ Plans compatibility with a **core subset of MCP Streamable HTTP (`2025-06-18`)**
 
 ```text
 data/
-├── private/          # 0700, 10001:10001 (secret, dashboard-token, epoch)
+├── private/          # 0700, 10001:10001 (secret, dashboard-token, epoch, manifest.json)
 ├── events/           # 0700, 10001:10001 (events.jsonl shards, 150 MB cap)
 ├── capture/          # 0700, 10001:10001 (opt-in best-effort capture, 500 MB / 7d TTL)
 ├── state/            # 0700, 10001:10001 (state.json snapshot, < 5 MB)
 ├── archives/         # 0700, 10001:10001 (reset.sh archives, max 2 / 200 MB)
-└── alerts/           # 0750, 10001:10002 (alerts.jsonl + alerts.jsonl.1, 10 MB cap)
+└── alerts/           # 2750 (SGID), 10001:10002 (alerts.jsonl & .1 explicit 0640, 10 MB cap)
 shipper-state/        # 0700, 10002:10002 (checkpoint.json)
 ```
+
+> **SGID Group Inheritance & Per-Record Limits**: `data/alerts/` uses SGID (`chmod 2750`) so `agenttrap` (UID `10001`) creates and rotates `alerts.jsonl` / `alerts.jsonl.1` with group `10002` and explicit mode `0640`, keeping them readable (never writable) by `alert-shipper` (UID `10002`). Single-record size and backpressure caps are frozen in `src/config.js` (`maxUaLen=512`, `maxPathLen=1024`, `maxMcpArgBytes=16384`, `maxMcpDepth=8`, `maxJsonlLineBytes=16384`, `maxLogQueueBytes=4MB`, `maxAlertBytes=4096`).
 
 - `data/events/events.jsonl` (150 MB cap, **strict field allowlist** — excludes raw `Cookie`, `Authorization`, and bodies by default):
 ```json
 {
+  "schema_version": 1,
   "ts": 1798806520123,
   "rid": "9f8c2a1e-4b3a-4d1c-8e21-0b9a1c3d5e7f",
   "proto": "http",
@@ -426,8 +429,10 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
   "status": 200,
   "bytes": 1420,
   "ua": "claude-cli/1.0.22",
-  "agent": { "key": "claude_code", "label": "Claude Code", "confidence": 0.93 },
-  "risk": { "score": 85, "decision": "tarpit", "signals": ["ai_agent_ua_detected", "mcp_follow_up"] },
+  "observed": { "signals": ["ua_match", "mcp_tool_invoked"] },
+  "inferred": { "client_type": "coding_agent", "client_key": "claude_code", "identity_confidence": 0.93, "ruleset_version": 1 },
+  "verified": null,
+  "risk": { "score": 85, "decision": "tarpit" },
   "auth": true,
   "issuer": "a1b2c3d4",
   "reveals": ["db-eu-9c102f"],
@@ -457,7 +462,7 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
 | `TRAP_BURST` | int | `80` | Per-client token-bucket burst |
 | `TRAP_CAPTURE` | bool | `0` | `0` \| `1`; enables 500 MB / 7-day TTL best-effort redacted capture |
 | `TRAP_EDGE_SECRET` | string | required (proxied) | Shared secret for `X-Trap-Edge` header before trusting `X-Real-IP` |
-| `MCP_ENFORCE_ORIGIN` | bool | `0` | `0` logs anomalous `Origin` as telemetry; `1` enforces allowlist |
+| `MCP_ENFORCE_ORIGIN` | bool | `1` | `1` (default, `2025-06-18` compliant) rejects invalid `Origin` (omitted `Origin` passes); `0` logs only |
 | `ENABLE_SSH_TARPIT` | bool | `0` | `0` \| `1`; enables `:2222` SSH slow-banner tarpit |
 | `MAX_SSH_CONNS` | int | `64` | Hard concurrency cap for SSH tarpit |
 | `ENABLE_REDIS_BAIT` | bool | `0` | `0` \| `1`; enables `:63790` Redis RESP bait |
@@ -502,39 +507,40 @@ networks:
 services:
   nginx:
     image: nginx:alpine
-    # Skip /docker-entrypoint.d/ writes to /etc/nginx/conf.d/default.conf under read_only: true
-    # (Alternatively use nginxinc/nginx-unprivileged:alpine)
-    command: ["nginx", "-g", "daemon off;"]
+    # Override entrypoint (not command) so /docker-entrypoint.sh never writes on read_only rootfs
+    entrypoint: ["nginx", "-g", "daemon off;"]
     read_only: true
     cap_drop: ["ALL"]
     cap_add: ["NET_BIND_SERVICE", "CHOWN", "SETGID", "SETUID"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 64m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     ports:
       - "80:80"
-      - "443:443"             # Omit with cert mount for bare-IP HTTP-only mode
-      - "2222:2222"           # Opt-in SSH tarpit (stream: proxy_protocol on + limit_conn)
-      - "63790:63790"         # Opt-in Redis bait (stream: proxy_protocol on + limit_conn)
-      - "127.0.0.1:9091:9091" # Host loopback only (proxy_set_header Host $http_host)
+      - "443:443"             # Bare-IP HTTP-only mode uses nginx.http-only.conf without 443
+      - "127.0.0.1:9091:9091" # Optional :2222/:63790 live in deploy/docker-compose.tcp.yml
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      # - /etc/letsencrypt:/etc/letsencrypt:ro  # Uncomment when TLS certs are provisioned
     networks: [public_edge, trap_internal]
     tmpfs: ["/var/cache/nginx:size=16m", "/var/run:size=4m"]
 
   agenttrap:
-    build: ../
-    user: "10001:10001"       # Host pre-creates split directories per Section 5.4
+    build: ..
+    image: agenttrap:local
+    user: "10001:10001"       # Host pre-creates split directories per Section 5.4 (alerts/ SGID 2750)
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 64
     mem_limit: 384m
-    memswap_limit: 512m       # Keep active V8 heap in RAM; avoid GC swap thrashing
+    memswap_limit: 512m
     cpus: "0.85"
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     environment:
-      - DASH_BIND=0.0.0.0     # Reachable only inside trap_internal; exposed strictly via Nginx loopback
-    networks: [trap_internal] # No public_edge attachment
+      - DASH_BIND=0.0.0.0
+      - TRUST_PROXY=1
+      - TRAP_EDGE_SECRET=${TRAP_EDGE_SECRET:?TRAP_EDGE_SECRET is required}
+    networks: [trap_internal]
     volumes:
       - ./data/private:/app/data/private:rw
       - ./data/events:/app/data/events:rw
@@ -546,15 +552,18 @@ services:
 
   alert-shipper:
     profiles: ["alerts"]
+    image: agenttrap:local
+    entrypoint: ["node", "scripts/alert-shipper.js"]
     user: "10002:10002"
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 48m
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     networks: [public_edge]
     volumes:
-      - ./data/alerts:/app/alerts:ro  # Least-privilege RO mount; cannot read secret/events/capture
-      - ./shipper-state:/app/state:rw # Dedicated volume (10002:10002) for checkpoint.json
+      - ./data/alerts:/app/alerts:ro
+      - ./shipper-state:/app/state:rw
 ```
 
 - **Required `nginx.conf` Directives**: (1) Dashboard `:9091` MUST forward `proxy_set_header Host $http_host;` and `X-Forwarded-Proto $scheme;` (otherwise Nginx rewrites `Host` to `agenttrap:9091`, failing the allowlist with `403`); (2) HTTP trap unconditionally overwrites `X-Real-IP $remote_addr` and injects `X-Trap-Edge "<TRAP_EDGE_SECRET>"`; (3) TCP `stream` enables `proxy_protocol on;` with per-IP/total `limit_conn`.
@@ -585,7 +594,7 @@ services:
 
 ### 7.1 VPS Setup Summary
 
-1. **`setup-vps.sh` Order**: Check existing swap (`swapon --show`) — **reuse existing swap if `>= 1 GB` (e.g., 4 GB Swap already present, skipping `/swapfile` creation)**, otherwise create 1 GB swap; set `vm.swappiness=10`; create split directories (`data/{private,events,capture,state,archives}` owned `10001:10001` `0700`, `data/alerts` owned `10001:10002` `0750`, `shipper-state` owned `10002:10002` `0700`); configure UFW to allow `22/tcp`, `80/tcp`, `443/tcp` (plus optional `2222/tcp`, `63790/tcp`), **block `9091/tcp`**, and block `trap_internal` subnet -> host-bridge ports.
+1. **`setup-vps.sh` Order**: Check existing swap (`swapon --show`) — **reuse existing swap if `>= 1 GB` (e.g., 4 GB Swap already present, skipping `/swapfile` creation)**, otherwise create 1 GB swap; set `vm.swappiness=10`; create split directories (`data/{private,events,capture,state,archives}` owned `10001:10001` `0700`, `data/alerts` owned `10001:10002` **`2750` SGID**, `shipper-state` owned `10002:10002` `0700`); configure UFW (`22/tcp`, `80/tcp`, `443/tcp`, deny `9091/tcp`) and remember Docker published ports can bypass UFW INPUT chains, so base Compose publishes only required ports and `iptables INPUT` / `DOCKER-USER` blocks `br-agenttrap` -> host-bridge ports.
 2. Set `HOST_MODE=auto` (Cloudflare DNS-only wildcard `*.domain` with read-only `/etc/letsencrypt` mount & reload hook `docker compose exec nginx nginx -s reload`, **or** bare-IP HTTP-only `nginx.conf` without TLS certs for `/h/<label>/...`), `TRAP_LANG=en|zh-CN|bilingual`, `DASH_LANG=auto|en|zh-CN`.
 3. Run `docker compose up -d --build`, initialize token via `docker compose exec agenttrap node scripts/token.js`, and access dashboard via `ssh -N -L 9091:127.0.0.1:9091 user@vps-ip`.
 

@@ -1,0 +1,44 @@
+[Unit]
+Description=AgentTrap Deception Service (native hardened systemd alternative)
+After=network.target
+
+[Service]
+Type=simple
+User=agenttrap
+Group=agenttrap
+WorkingDirectory=/opt/agenttrap
+EnvironmentFile=/opt/agenttrap/.env
+Environment=NODE_OPTIONS=--max-old-space-size=320
+Environment=DASH_BIND=127.0.0.1
+ExecStart=/usr/bin/node src/main.js
+Restart=on-failure
+RestartSec=5
+
+# Sandboxing and least-privilege constraints
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ReadWritePaths=/opt/agenttrap/data
+
+# Network isolation: deny all outbound except loopback
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+# Resource caps (1 vCPU / 1 GB RAM target)
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
