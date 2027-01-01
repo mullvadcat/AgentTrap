@@ -34,6 +34,7 @@ mkdir -p \
   "${DATA_ROOT}/state" \
   "${DATA_ROOT}/archives" \
   "${DATA_ROOT}/alerts" \
+  "${DATA_ROOT}/geoip" \
   "${SHIPPER_STATE}"
 
 chown 10001:10001 \
@@ -52,6 +53,10 @@ chmod 0700 \
 # SGID (2750): new files inside data/alerts inherit group 10002 (alert-shipper)
 chown 10001:10002 "${DATA_ROOT}/alerts"
 chmod 2750 "${DATA_ROOT}/alerts"
+
+# Read-only offline GeoIP database directory (readable by agenttrap UID 10001)
+chown 10001:10001 "${DATA_ROOT}/geoip"
+chmod 0750 "${DATA_ROOT}/geoip"
 
 chown 10002:10002 "${SHIPPER_STATE}"
 chmod 0700 "${SHIPPER_STATE}"

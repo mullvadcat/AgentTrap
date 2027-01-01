@@ -9,6 +9,7 @@ import { createAccessManager, ensureDashboardToken } from '../src/access.js';
 import { createAlerter } from '../src/alerts.js';
 import { createFixedClock } from '../src/clock.js';
 import { loadConfig } from '../src/config.js';
+import { countryCodeToFlag, createGeoIpResolver, parseCidrTable } from '../src/geoip.js';
 import { isTrustedProxyIp, resolveProtocolUrlCtx } from '../src/protocols.js';
 import { createDailyCaptureWriter, pruneCaptureDir } from '../src/storage.js';
 import { createTelemetry } from '../src/telemetry.js';
@@ -235,12 +236,102 @@ test('P2: alert-shipper drains rotated alerts.jsonl.1 tail and reads large files
   }
 });
 
-test('P2: dashboard UI includes New Run & Learned Paths with zero DOM XSS sinks', async () => {
+test('UI Upgrade: removes New Run button, adds GeoIP/chips/drawer, and keeps zero DOM XSS sinks', async () => {
   const html = await fs.readFile(path.join(ROOT, 'src/ui/index.html'), 'utf8');
   const appJs = await fs.readFile(path.join(ROOT, 'src/ui/app.js'), 'utf8');
-  assert.match(html, /id="newRunBtn"/);
+  const mapJs = await fs.readFile(path.join(ROOT, 'src/ui/map.js'), 'utf8');
+  assert.doesNotMatch(html, /id="newRunBtn"/);
   assert.match(html, /id="learnedBody"/);
-  assert.match(appJs, /\/api\/runs/);
+  assert.match(html, /id="sourceQuickChips"/);
+  assert.match(html, /id="sessionQuickChips"/);
+  assert.match(html, /class="forensic-drawer"/);
   assert.match(appJs, /\/api\/learned/);
+  assert.match(appJs, /resolveClientClassification/);
+  assert.match(appJs, /makeGeoNode/);
   assert.doesNotMatch(appJs, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+  assert.doesNotMatch(mapJs, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+});
+
+test('GeoIP: resolves special RFC ranges, flags, and offline TSV table', async () => {
+  assert.equal(countryCodeToFlag('US'), '🇺🇸');
+  assert.equal(countryCodeToFlag('CN'), '🇨🇳');
+  assert.equal(countryCodeToFlag('invalid'), '🌐');
+
+  const parsed = parseCidrTable([
+    '# comment line',
+    '8.8.8.0/24\tUS\tMountain View\tGoogle\t15169',
+    '1.1.1.0/24\tSG\tSingapore\tCloudflare\t13335',
+  ].join('\n'));
+  assert.equal(parsed.count, 2);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agenttrap-geoip-'));
+  try {
+    const geoDir = path.join(dir, 'geoip');
+    await fs.mkdir(geoDir, { recursive: true });
+    await fs.writeFile(
+      path.join(geoDir, 'geoip.tsv'),
+      '8.8.8.0/24\tUS\tMountain View\tGoogle\t15169\n223.5.5.0/24\tCN\tShanghai\tAlibaba\t45102\n',
+      'utf8',
+    );
+    const resolver = createGeoIpResolver({ dataDir: dir });
+    assert.equal(resolver.hasDatabase, true);
+
+    const us = resolver.lookup('8.8.8.8', 'zh-CN');
+    assert.equal(us.cc, 'US');
+    assert.equal(us.flag, '🇺🇸');
+    assert.equal(us.city, 'Mountain View');
+    assert.equal(us.asn, 15169);
+    assert.match(us.label, /美国/);
+
+    const lan = resolver.lookup('10.0.0.8', 'zh-CN');
+    assert.equal(lan.cc, 'LAN');
+    assert.equal(lan.flag, '🔒');
+    assert.equal(lan.special, true);
+
+    const lo = resolver.lookup('127.0.0.1', 'en');
+    assert.equal(lo.cc, 'LO');
+    assert.equal(lo.special, true);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Telemetry: exposes timeline_5m, distinct_hosts, last_ua, and signals for fallback classification', () => {
+  const telemetry = createTelemetry();
+  telemetry.ingest({
+    ts: 1_700_000_000_000,
+    sid: 'abcd1234',
+    ip: '198.51.100.77',
+    host: 'www',
+    method: 'GET',
+    path: '/.env',
+    ua: 'nuclei/3.2.0',
+    status: 403,
+    bytes: 64,
+    risk: { score: 85, decision: 'soft_block' },
+    observed: { signals: ['scanner_ua'] },
+  });
+  telemetry.ingest({
+    ts: 1_700_000_010_000,
+    sid: 'ef567890',
+    ip: '198.51.100.78',
+    host: 'www',
+    method: 'GET',
+    path: '/',
+    ua: 'Mozilla/5.0 Chrome/124.0',
+    status: 200,
+    bytes: 120,
+    risk: { score: 0, decision: 'allow' },
+    observed: { signals: [] },
+  });
+  const ov = telemetry.getOverview();
+  assert.equal(ov.observed.distinct_hosts, 1);
+  assert.equal(ov.observed.unique_hosts, 2);
+  assert.ok(Array.isArray(ov.timeline_5m) && ov.timeline_5m.length >= 1);
+  const src = ov.sources_top.find((s) => s.ip === '198.51.100.77');
+  assert.equal(src.last_ua, 'nuclei/3.2.0');
+  assert.deepEqual(src.signals, ['scanner_ua']);
+  const sess = ov.sessions_summary.find((s) => s.sid === 'abcd1234');
+  assert.equal(sess.last_ua, 'nuclei/3.2.0');
+  assert.deepEqual(sess.signals, ['scanner_ua']);
 });

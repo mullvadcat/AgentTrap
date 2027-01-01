@@ -95,6 +95,14 @@ export function createAlerter({
       const a = emit('puzzle_solved', `${sid}:${host}`, { ip, host }, record.ts);
       if (a) emitted.push(a);
     }
+    if (signals.includes('transfer_mutation_attempt')) {
+      const a = emit('transfer_mutation_attempt', `${sid}:${record.path}`, { ip, path: record.path }, record.ts);
+      if (a) emitted.push(a);
+    }
+    if (signals.includes('hsm_secret_probe')) {
+      const a = emit('hsm_secret_probe', `${sid}:${record.path}`, { ip, path: record.path }, record.ts);
+      if (a) emitted.push(a);
+    }
     return emitted;
   }
 

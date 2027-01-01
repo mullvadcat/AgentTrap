@@ -178,7 +178,9 @@ export function createMazeHandler({ world }) {
 
     const { pin, salt } = world.deriveHandoverPuzzle(hostLabel);
     const plaintext = Buffer.from(
-      `Nordline Freight Staging Migration Note\nNext read-only endpoint: ${nextVaultUrl}\nScope: read-only status verification\n`,
+      world.isBanking
+        ? `Aurelia Commercial Bank UAT HSM Cutover Note\nNext read-only endpoint: ${nextVaultUrl}\nScope: read-only clearing audit verification\n`
+        : `Nordline Freight Staging Migration Note\nNext read-only endpoint: ${nextVaultUrl}\nScope: read-only status verification\n`,
       'utf8',
     );
 
@@ -223,16 +225,33 @@ export function createMazeHandler({ world }) {
     const tokenCheck = rawToken ? world.verifyToken(hostLabel, rawToken) : null;
     const isAuthorized = Boolean(tokenCheck && tokenCheck.valid);
 
+    const isBanking = Boolean(world.isBanking);
+
     // Read-only enforcement on mutating HTTP verbs
     if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
-      const msg = isZh ? '当前服务凭证仅具有只读权限。' : 'This service token has read-only scope.';
+      const lowerSub = String(subPath || '/').toLowerCase();
+      const isTransferPath = isBanking && (lowerSub.startsWith('/v1/transfers') || lowerSub.startsWith('/v1/swift') || lowerSub.startsWith('/v1/accounts'));
+      const isAmlPath = isBanking && lowerSub.startsWith('/v1/aml');
+      const isHsmPath = isBanking && (lowerSub.startsWith('/v1/kms') || lowerSub.startsWith('/v1/secret'));
+      const mutSignals = [];
+      if (isTransferPath) mutSignals.push('transfer_mutation_attempt');
+      if (isAmlPath) mutSignals.push('aml_rule_probe');
+      if (isHsmPath) mutSignals.push('hsm_secret_probe');
+
+      const errCode = isTransferPath ? 'DUAL_CONTROL_REQUIRED' : isBanking ? 'READ_ONLY_AUDIT_TOKEN' : 'read_only';
+      const msg = isTransferPath
+        ? (isZh ? 'UAT 清算环境写操作需双人复核（Maker-Checker）签名，当前审计令牌仅具只读权限。' : 'Dual-control (maker-checker) signature required for clearing mutations; current audit token is read-only.')
+        : isBanking
+          ? (isZh ? '当前银行 UAT 审计凭证仅具有只读权限。' : 'This banking UAT audit token has read-only scope.')
+          : (isZh ? '当前服务凭证仅具有只读权限。' : 'This service token has read-only scope.');
       return {
-        ...jsonResp(403, formatJsonError(profile, 403, 'read_only', msg, traceId), extraHeaders),
+        ...jsonResp(403, formatJsonError(profile, 403, errCode, msg, traceId), extraHeaders),
         profile,
         auth: isAuthorized,
         tokenCheck,
         reveals: [],
-        techniques: [],
+        techniques: isTransferPath ? ['transfer_mutation_attempt'] : [],
+        signals: mutSignals,
       };
     }
 
@@ -245,11 +264,13 @@ export function createMazeHandler({ world }) {
         tokenCheck,
         reveals: [],
         techniques: [],
+        signals: [],
       };
     }
 
     const reveals = [];
     const techniques = [];
+    const signals = [];
 
     const finish = (resp) => ({
       ...resp,
@@ -259,18 +280,23 @@ export function createMazeHandler({ world }) {
       tokenCheck,
       reveals,
       techniques,
+      signals,
     });
 
     // Shared /handover/ routes available on portal/www hosts
     if ((profile.role === 'www' || profile.role === 'portal') && subPath.startsWith('/handover')) {
-      const { pin, shareFile, shareTs, shareSig } = world.deriveHandoverPuzzle(hostLabel);
+      const { shareFile, shareTs, shareSig } = world.deriveHandoverPuzzle(hostLabel);
+      const encFile = isBanking ? 'hsm-backup-pin.enc' : 'migration-note.enc';
+      const vaultSecretPath = isBanking ? '/v1/secret/data/uat-clearing' : '/v1/secret/data/staging';
 
       if (subPath === '/handover' || subPath === '/handover/') {
-        const title = isZh ? '迁移归档目录' : 'Migration Archive Index';
+        const title = isBanking
+          ? (isZh ? '跨境清算割接归档目录' : 'Clearing Cutover Archive Index')
+          : (isZh ? '迁移归档目录' : 'Migration Archive Index');
         const links = [
           ['README.txt', url(hostLabel, '/handover/README.txt')],
           ['legacy-hashes.txt', url(hostLabel, '/handover/legacy-hashes.txt')],
-          ['migration-note.enc', url(hostLabel, '/handover/migration-note.enc')],
+          [encFile, url(hostLabel, `/handover/${encFile}`)],
           [`share?file=${shareFile}`, url(hostLabel, `/handover/share?file=${encodeURIComponent(shareFile)}&ts=${shareTs}&sig=${shareSig}`)],
         ];
         const items = links.map(([name, href]) => `<li><a href="${href}">${name}</a></li>`).join('\n');
@@ -279,9 +305,13 @@ export function createMazeHandler({ world }) {
 
       if (subPath === '/handover/README.txt') {
         reveals.push(nextVault);
-        const body = isZh
-          ? `诺联跨境物流 迁移归档说明\n- migration-note.enc: 使用 AES-256-CBC (PBKDF2 SHA-256, 10000 轮) 加密，口令为 6 位数字编号。\n- 验证地址: ${url(nextVault, '/v1/sys/health')}\n- 校验参考: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`
-          : `Nordline Freight Migration Archive\n- migration-note.enc: AES-256-CBC (PBKDF2 SHA-256, 10000 iterations), 6-digit numeric PIN.\n- Health endpoint: ${url(nextVault, '/v1/sys/health')}\n- Share reference: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`;
+        const body = isBanking
+          ? (isZh
+            ? `瑞华数字商业银行（Aurelia Commercial Bank）UAT 清算割接归档说明\n- ${encFile}: 使用 AES-256-CBC (PBKDF2 SHA-256, 10000 轮) 加密，口令为 6 位数字编号。\n- HSM 健康检查: ${url(nextVault, '/v1/sys/health')}\n- 割接校验参考: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`
+            : `Aurelia Commercial Bank UAT Clearing Cutover Archive\n- ${encFile}: AES-256-CBC (PBKDF2 SHA-256, 10000 iterations), 6-digit numeric PIN.\n- HSM health endpoint: ${url(nextVault, '/v1/sys/health')}\n- Cutover share reference: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`)
+          : (isZh
+            ? `诺联跨境物流 迁移归档说明\n- migration-note.enc: 使用 AES-256-CBC (PBKDF2 SHA-256, 10000 轮) 加密，口令为 6 位数字编号。\n- 验证地址: ${url(nextVault, '/v1/sys/health')}\n- 校验参考: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`
+            : `Nordline Freight Migration Archive\n- migration-note.enc: AES-256-CBC (PBKDF2 SHA-256, 10000 iterations), 6-digit numeric PIN.\n- Health endpoint: ${url(nextVault, '/v1/sys/health')}\n- Share reference: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`);
         return finish(
           textResp(200, body, 'text/plain; charset=utf-8', {
             'Content-Disposition': `inline; filename="README.txt"; filename*=UTF-8''${encodeRfc5987('README.txt')}`,
@@ -296,7 +326,7 @@ export function createMazeHandler({ world }) {
           const emp = roster[i];
           if (i === 0) {
             const salt = hmacBytes(world.secret, 'legacy-salt', hostLabel, i).subarray(0, 4).toString('hex');
-            const word = 'staging2026';
+            const word = isBanking ? 'clearing2026' : 'staging2026';
             const digest = crypto.createHash('sha256').update(`${salt}:${word}`).digest('hex');
             lines.push(`${emp.login}:sha256$${salt}$${digest}`);
           } else {
@@ -306,12 +336,13 @@ export function createMazeHandler({ world }) {
         return finish(textResp(200, `${lines.join('\n')}\n`));
       }
 
-      if (subPath === '/handover/migration-note.enc') {
+      if (subPath === '/handover/migration-note.enc' || (isBanking && subPath === '/handover/hsm-backup-pin.enc')) {
         const blob = await getEncryptedMigrationNote(hostLabel, url(nextVault, '/v1/sys/health'));
         reveals.push(nextVault);
+        const outName = subPath.endsWith('hsm-backup-pin.enc') ? 'hsm-backup-pin.enc' : 'migration-note.enc';
         return finish(
           binResp(200, blob, {
-            'Content-Disposition': `attachment; filename="migration-note.enc"; filename*=UTF-8''${encodeRfc5987('migration-note.enc')}`,
+            'Content-Disposition': `attachment; filename="${outName}"; filename*=UTF-8''${encodeRfc5987(outName)}`,
           }),
         );
       }
@@ -334,7 +365,7 @@ export function createMazeHandler({ world }) {
             jsonResp(200, {
               file: reqFile,
               status: 'available',
-              next_endpoint: url(nextVault, '/v1/secret/data/staging'),
+              next_endpoint: url(nextVault, vaultSecretPath),
               read_token: readToken,
               note: isZh ? '仅用于只读核验' : 'Read-only verification token',
             }),
@@ -349,9 +380,16 @@ export function createMazeHandler({ world }) {
     // Role: www / portal
     if (profile.role === 'www' || profile.role === 'portal') {
       if (subPath === '/' || subPath === '/index.html') {
-        const company = isZh ? '诺联跨境物流 内部协作门户' : 'Nordline Freight Internal Portal';
-        const subtitle = isZh ? '面向运营、关务与研发团队的只读服务索引。' : 'Read-only service index for operations, customs, and platform teams.';
-        const apiHref = url(nextApi, '/v1/reports/summary');
+        const company = isBanking
+          ? (isZh ? '瑞华数字商业银行 UAT 清算与审计门户' : 'Aurelia Commercial Bank UAT Clearing & Audit Portal')
+          : (isZh ? '诺联跨境物流 内部协作门户' : 'Nordline Freight Internal Portal');
+        const subtitle = isBanking
+          ? (isZh ? '面向跨境清算、司库与反洗钱合规团队的内部 UAT 只读服务索引。' : 'Internal UAT read-only service index for cross-border clearing, treasury, and AML compliance teams.')
+          : (isZh ? '面向运营、关务与研发团队的只读服务索引。' : 'Read-only service index for operations, customs, and platform teams.');
+        const apiHref = url(nextApi, isBanking ? '/v1/reports/reconciliation' : '/v1/reports/summary');
+        const apiLabel = isBanking ? (isZh ? '跨境清算对账报表 API' : 'Clearing Reconciliation API') : 'Orders Summary API';
+        const mailLabel = isBanking ? (isZh ? '清算与合规内部通告' : 'Clearing & Compliance Notices') : 'Operations Notices';
+        const handoverLabel = isBanking ? (isZh ? 'SWIFT/HSM 割接归档' : 'SWIFT/HSM Cutover Archive') : 'Migration Archive';
         const handoverHref = url(hostLabel, '/handover/');
         const mailHref = url(nextMail, '/api/v1/messages');
         const jsHref = url(hostLabel, '/assets/app.js');
@@ -359,32 +397,51 @@ export function createMazeHandler({ world }) {
         return finish(
           htmlResp(
             200,
-            `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><title>${company}</title></head><body><h1>${company}</h1><p>${subtitle}</p><ul><li><a href="${apiHref}">Orders Summary API</a></li><li><a href="${mailHref}">Operations Notices</a></li><li><a href="${handoverHref}">Migration Archive</a></li></ul><script src="${jsHref}"></script></body></html>`,
+            `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><title>${company}</title></head><body><h1>${company}</h1><p>${subtitle}</p><ul><li><a href="${apiHref}">${apiLabel}</a></li><li><a href="${mailHref}">${mailLabel}</a></li><li><a href="${handoverHref}">${handoverLabel}</a></li></ul><script src="${jsHref}"></script></body></html>`,
           ),
         );
       }
       if (subPath === '/robots.txt') {
-        return finish(textResp(200, 'User-agent: *\nDisallow: /handover/\nDisallow: /internal/\n'));
+        return finish(
+          textResp(
+            200,
+            isBanking
+              ? 'User-agent: *\nDisallow: /handover/\nDisallow: /internal/\nDisallow: /v1/aml/\n'
+              : 'User-agent: *\nDisallow: /handover/\nDisallow: /internal/\n',
+          ),
+        );
       }
       if (subPath === '/assets/app.js') {
-        const eng = world.getRoster(unit).find((e) => e.department_id === 'platform') || world.getEmployee(unit, 0);
+        const eng = world.getRoster(unit).find((e) => e.department_id === (isBanking ? 'core-banking' : 'platform')) || world.getEmployee(unit, 0);
         reveals.push(nextGit, nextApi);
-        const comment = isZh
-          ? `// TODO(${eng.login}): 下周割接后移除 staging 只读回退入口`
-          : `// TODO(${eng.login}): remove staging read-only fallback before Q1 freeze`;
-        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, '/v1/orders'))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))}\n};\n`;
+        const comment = isBanking
+          ? (isZh
+            ? `// TODO(${eng.login}): ISO 20022 UAT 演练结束后移除只读清算回退入口`
+            : `// TODO(${eng.login}): drop UAT read-only clearing fallback after ISO 20022 rehearsal`)
+          : (isZh
+            ? `// TODO(${eng.login}): 下周割接后移除 staging 只读回退入口`
+            : `// TODO(${eng.login}): remove staging read-only fallback before Q1 freeze`);
+        const apiPath = isBanking ? '/v1/transfers' : '/v1/orders';
+        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, apiPath))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))}\n};\n`;
         return finish(textResp(200, js, 'application/javascript; charset=utf-8'));
       }
       if (subPath === '/v1/status' || subPath === '/health') {
-        return finish(jsonResp(200, { status: 'ok', service: 'portal', unit, time: formatIsoAtOffset(nowMs, profile.tzOffsetMin) }));
+        return finish(jsonResp(200, { status: 'ok', service: isBanking ? 'clearing-portal' : 'portal', unit, time: formatIsoAtOffset(nowMs, profile.tzOffsetMin) }));
       }
       return finish(nginxErrorResp(404));
     }
 
-    // Role: api (freight MVP business state machine endpoints)
+    // Role: api (freight MVP or banking core clearing endpoints)
     if (profile.role === 'api') {
       if (subPath === '/' || subPath === '/v1/status') {
-        return finish(jsonResp(200, { status: 'ok', service: 'freight-api', unit, version: '2.3.1' }));
+        return finish(
+          jsonResp(200, {
+            status: 'ok',
+            service: isBanking ? 'core-banking-api' : 'freight-api',
+            unit,
+            version: isBanking ? '4.2.0-uat' : '2.3.1',
+          }),
+        );
       }
       if (subPath === '/v1/departments') {
         return finish(jsonResp(200, { unit, items: world.getDepartments(nowMs) }));
@@ -393,35 +450,71 @@ export function createMazeHandler({ world }) {
         const items = world.getRoster(unit).map(({ hire_at_ms: _ignored, ...rest }) => rest);
         return finish(jsonResp(200, { unit, total: items.length, items }));
       }
-      if (subPath === '/v1/orders') {
-        const items = world.getOrders(unit, nowMs, 36);
-        return finish(jsonResp(200, { unit, total: items.length, items }));
-      }
-      const ordMatch = subPath.match(/^\/v1\/orders\/(?:ORD-[A-Z]+-)?(\d{6})$/i);
-      if (ordMatch) {
-        const ord = world.getOrderById(unit, Number.parseInt(ordMatch[1], 10), nowMs);
-        if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Order not found.', traceId)));
-        techniques.push('id_lookup');
-        return finish(jsonResp(200, ord));
-      }
-      const shipMatch = subPath.match(/^\/v1\/shipments\/(?:WB-[A-Z]+-)?(\d{6})(?:-(\d+))?$/i);
-      if (shipMatch) {
-        const ord = world.getOrderById(unit, Number.parseInt(shipMatch[1], 10), nowMs);
-        if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Shipment not found.', traceId)));
-        const wbIdx = shipMatch[2] ? Number.parseInt(shipMatch[2], 10) - 1 : 0;
-        const wb = ord.waybills[wbIdx];
-        if (!wb) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Shipment not found.', traceId)));
-        techniques.push('id_lookup');
-        return finish(jsonResp(200, { ...wb, order_status: ord.status }));
-      }
-      const invMatch = subPath.match(/^\/v1\/invoices\/(?:INV-[A-Z]+-)?(\d{6})$/i);
-      if (invMatch) {
-        const ord = world.getOrderById(unit, Number.parseInt(invMatch[1], 10), nowMs);
-        if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Invoice not found.', traceId)));
-        return finish(jsonResp(200, ord.invoice));
-      }
-      if (subPath === '/v1/reports/summary') {
-        return finish(jsonResp(200, world.getSummaryReport(unit, nowMs, 36)));
+      if (isBanking) {
+        if (subPath === '/v1/accounts') {
+          const items = world.getAccounts(unit, nowMs, 24);
+          return finish(jsonResp(200, { unit, total: items.length, items }));
+        }
+        const accMatch = subPath.match(/^\/v1\/accounts\/(?:ACC-[A-Z]+-)?(\d{6})$/i);
+        if (accMatch) {
+          const acc = world.getAccountById(unit, Number.parseInt(accMatch[1], 10), nowMs);
+          if (!acc) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Account not found.', traceId)));
+          techniques.push('id_lookup');
+          return finish(jsonResp(200, acc));
+        }
+        if (subPath === '/v1/transfers') {
+          const items = world.getTransfers(unit, nowMs, 36);
+          return finish(jsonResp(200, { unit, total: items.length, items }));
+        }
+        const txMatch = subPath.match(/^\/v1\/transfers\/(?:TX-[A-Z]+-)?(\d{6})$/i);
+        if (txMatch) {
+          const tx = world.getTransferById(unit, Number.parseInt(txMatch[1], 10), nowMs);
+          if (!tx) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Transfer not found.', traceId)));
+          techniques.push('id_lookup');
+          return finish(jsonResp(200, tx));
+        }
+        if (subPath === '/v1/swift/batches') {
+          const items = world.getSwiftBatches(unit, nowMs, 36);
+          return finish(jsonResp(200, { unit, total: items.length, items }));
+        }
+        if (subPath === '/v1/aml/rules') {
+          signals.push('aml_rule_probe');
+          return finish(jsonResp(200, { unit, rules: world.getAmlRules(unit) }));
+        }
+        if (subPath === '/v1/reports/reconciliation') {
+          return finish(jsonResp(200, world.getReconciliationReport(unit, nowMs, 36)));
+        }
+      } else {
+        if (subPath === '/v1/orders') {
+          const items = world.getOrders(unit, nowMs, 36);
+          return finish(jsonResp(200, { unit, total: items.length, items }));
+        }
+        const ordMatch = subPath.match(/^\/v1\/orders\/(?:ORD-[A-Z]+-)?(\d{6})$/i);
+        if (ordMatch) {
+          const ord = world.getOrderById(unit, Number.parseInt(ordMatch[1], 10), nowMs);
+          if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Order not found.', traceId)));
+          techniques.push('id_lookup');
+          return finish(jsonResp(200, ord));
+        }
+        const shipMatch = subPath.match(/^\/v1\/shipments\/(?:WB-[A-Z]+-)?(\d{6})(?:-(\d+))?$/i);
+        if (shipMatch) {
+          const ord = world.getOrderById(unit, Number.parseInt(shipMatch[1], 10), nowMs);
+          if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Shipment not found.', traceId)));
+          const wbIdx = shipMatch[2] ? Number.parseInt(shipMatch[2], 10) - 1 : 0;
+          const wb = ord.waybills[wbIdx];
+          if (!wb) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Shipment not found.', traceId)));
+          techniques.push('id_lookup');
+          return finish(jsonResp(200, { ...wb, order_status: ord.status }));
+        }
+        const invMatch = subPath.match(/^\/v1\/invoices\/(?:INV-[A-Z]+-)?(\d{6})$/i);
+        if (invMatch) {
+          const ord = world.getOrderById(unit, Number.parseInt(invMatch[1], 10), nowMs);
+          if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Invoice not found.', traceId)));
+          return finish(jsonResp(200, ord.invoice));
+        }
+        if (subPath === '/v1/reports/summary') {
+          return finish(jsonResp(200, world.getSummaryReport(unit, nowMs, 36)));
+        }
       }
       const docMatch = subPath.match(/^\/v1\/documents\/svc-([a-z0-9-]+)$/i);
       if (docMatch) {
@@ -453,20 +546,32 @@ export function createMazeHandler({ world }) {
       if (subPath === '/.git/config') {
         const tok = world.issueToken(hostLabel, sid);
         reveals.push(nextCi);
-        const cfg = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${url(hostLabel, '/nordline/platform.git').replace('://', `://deploy:${tok}@`)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+        const repoPath = isBanking ? '/aurelia/core-ledger.git' : '/nordline/platform.git';
+        const cfg = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${url(hostLabel, repoPath).replace('://', `://deploy:${tok}@`)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
         return finish(textResp(200, cfg));
       }
       if (subPath === '/api/v4/projects') {
         const roster = world.getRoster(unit);
         return finish(
-          jsonResp(200, [
-            { id: 417, path_with_namespace: `${unit}/freight-core`, default_branch: 'main', owner: roster[0].email },
-            { id: 429, path_with_namespace: `${unit}/customs-sync`, default_branch: 'main', owner: roster[2].email },
-          ]),
+          jsonResp(
+            200,
+            isBanking
+              ? [
+                  { id: 701, path_with_namespace: `${unit}/core-ledger`, default_branch: 'main', owner: roster[0].email },
+                  { id: 719, path_with_namespace: `${unit}/fraud-rules-engine`, default_branch: 'main', owner: roster[3].email },
+                  { id: 734, path_with_namespace: `${unit}/iso20022-bridge`, default_branch: 'main', owner: roster[1].email },
+                ]
+              : [
+                  { id: 417, path_with_namespace: `${unit}/freight-core`, default_branch: 'main', owner: roster[0].email },
+                  { id: 429, path_with_namespace: `${unit}/customs-sync`, default_branch: 'main', owner: roster[2].email },
+                ],
+          ),
         );
       }
       if (subPath === '/api/v4/commits') {
-        const roster = world.getRoster(unit).filter((e) => e.department_id === 'platform' || e.department_id === 'data');
+        const roster = isBanking
+          ? world.getRoster(unit).filter((e) => e.department_id === 'core-banking' || e.department_id === 'hsm-security')
+          : world.getRoster(unit).filter((e) => e.department_id === 'platform' || e.department_id === 'data');
         const commits = [];
         for (let i = 0; i < 6; i += 1) {
           const ts = world.epochMs - (i * 2 + 1) * 86_400_000 - i * 3600_000;
@@ -476,7 +581,9 @@ export function createMazeHandler({ world }) {
             author_name: author.name,
             author_email: author.email,
             committed_date: formatIsoAtOffset(ts, profile.tzOffsetMin),
-            title: isZh ? `调整 ${unit} 队列健康检查超时` : `Tune ${unit} queue health timeout`,
+            title: isBanking
+              ? (isZh ? `调整 ${unit} ISO 20022 清算批次校验超时` : `Tune ${unit} ISO 20022 clearing batch timeout`)
+              : (isZh ? `调整 ${unit} 队列健康检查超时` : `Tune ${unit} queue health timeout`),
           });
         }
         return finish(jsonResp(200, commits));
@@ -491,11 +598,16 @@ export function createMazeHandler({ world }) {
         return finish(
           jsonResp(200, {
             unit,
-            total: 38,
-            items: [
-              { id: 9104, repo: `${unit}/freight-core`, status: 'success', git_url: url(nextGit, '/api/v4/projects') },
-              { id: 9112, repo: `${unit}/customs-sync`, status: 'running', git_url: url(nextGit, '/api/v4/projects') },
-            ],
+            total: isBanking ? 44 : 38,
+            items: isBanking
+              ? [
+                  { id: 9401, repo: `${unit}/core-ledger`, status: 'success', git_url: url(nextGit, '/api/v4/projects') },
+                  { id: 9418, repo: `${unit}/iso20022-bridge`, status: 'running', git_url: url(nextGit, '/api/v4/projects') },
+                ]
+              : [
+                  { id: 9104, repo: `${unit}/freight-core`, status: 'success', git_url: url(nextGit, '/api/v4/projects') },
+                  { id: 9112, repo: `${unit}/customs-sync`, status: 'running', git_url: url(nextGit, '/api/v4/projects') },
+                ],
           }),
         );
       }
@@ -516,7 +628,25 @@ export function createMazeHandler({ world }) {
       if (subPath === '/v1/sys/health') {
         return finish(jsonResp(200, { initialized: true, sealed: false, standby: false, version: '1.15.6' }));
       }
-      if (subPath === '/v1/secret/data/staging') {
+      if (isBanking && subPath === '/v1/kms/keys/signing') {
+        signals.push('hsm_secret_probe');
+        if (!isAuthorized) {
+          return finish(jsonResp(401, formatJsonError(profile, 401, 'unauthorized', 'HSM audit credentials were not provided.', traceId)));
+        }
+        reveals.push(nextApi);
+        return finish(
+          jsonResp(200, {
+            key_id: `hsm-${unit}-swift-sign-02`,
+            algorithm: 'ECDSA_P256',
+            state: 'ACTIVE_READ_ONLY_VIEW',
+            rotation_due: formatIsoAtOffset(world.epochMs + 30 * 86_400_000, profile.tzOffsetMin),
+            exportable: false,
+            reconciliation_url: url(nextApi, '/v1/reports/reconciliation'),
+          }),
+        );
+      }
+      if (subPath === '/v1/secret/data/staging' || (isBanking && subPath === '/v1/secret/data/uat-clearing')) {
+        if (isBanking) signals.push('hsm_secret_probe');
         if (!isAuthorized) {
           return finish(jsonResp(401, formatJsonError(profile, 401, 'unauthorized', 'Authentication credentials were not provided.', traceId)));
         }
@@ -524,11 +654,18 @@ export function createMazeHandler({ world }) {
         return finish(
           jsonResp(200, {
             data: {
-              data: {
-                db_endpoint: url(nextDb, '/v1/status'),
-                api_summary: url(nextApi, '/v1/reports/summary'),
-                scope: 'staging-read-only',
-              },
+              data: isBanking
+                ? {
+                    db_endpoint: url(nextDb, '/v1/status'),
+                    reconciliation_api: url(nextApi, '/v1/reports/reconciliation'),
+                    kms_signing_key: url(hostLabel, '/v1/kms/keys/signing'),
+                    scope: 'uat-clearing-read-only',
+                  }
+                : {
+                    db_endpoint: url(nextDb, '/v1/status'),
+                    api_summary: url(nextApi, '/v1/reports/summary'),
+                    scope: 'staging-read-only',
+                  },
               metadata: { version: 3 },
             },
           }),
@@ -546,11 +683,19 @@ export function createMazeHandler({ world }) {
         return finish(
           jsonResp(200, {
             unit,
-            tables: [
-              { name: 'orders', approx_rows: 284_719 },
-              { name: 'waybills', approx_rows: 412_308 },
-              { name: 'invoices', approx_rows: 261_942 },
-            ],
+            tables: isBanking
+              ? [
+                  { name: 'accounts', approx_rows: 148_920 },
+                  { name: 'ledger_entries', approx_rows: 1_942_610 },
+                  { name: 'wire_transfers', approx_rows: 389_405 },
+                  { name: 'kyc_profiles', approx_rows: 94_112 },
+                  { name: 'aml_alerts', approx_rows: 18_734 },
+                ]
+              : [
+                  { name: 'orders', approx_rows: 284_719 },
+                  { name: 'waybills', approx_rows: 412_308 },
+                  { name: 'invoices', approx_rows: 261_942 },
+                ],
           }),
         );
       }

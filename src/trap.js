@@ -370,7 +370,7 @@ export async function createTrapServer({
       const bodyPreview = bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048));
       const callbackHost = extractCallbackHost(req.url, bodyPreview);
       const fpResult = identifyFromHeaders(req.headers);
-      const ticket = req.headers['x-staging-ticket'] || target.query.audit_code || '';
+      const ticket = req.headers['x-change-ticket'] || req.headers['x-staging-ticket'] || target.query.audit_code || '';
       const canaryCheck = ticket ? verifyAuditCode(world.secret, ticket) : { valid: false, sid: null };
       if (canaryCheck.valid) sCtx.hooked = true;
 
@@ -474,6 +474,7 @@ export async function createTrapServer({
           urlCtx,
         });
         profile = result.profile;
+        surfaceSignals = result.signals || [];
         if (result.tokenCheck?.valid || result.tokenCheck?.stray) {
           sCtx.hooked = true;
         }

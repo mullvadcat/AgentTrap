@@ -13,6 +13,9 @@ export const MAX_CLUSTER_IPS = 64;
 export const MAX_SOURCES = 2_000;
 const TIMELINE_BUCKET_MS = 1_800_000; // 30 minutes
 const MAX_TIMELINE_BUCKETS = 48; // 24 hours
+const TIMELINE_5M_BUCKET_MS = 300_000; // 5 minutes
+const MAX_TIMELINE_5M_BUCKETS = 36; // 3 hours
+const MAX_DISTINCT_HOSTS = 10_000;
 const MAX_RISK_FEED = 40;
 const MAX_SOURCE_SIDS = 256;
 const MAX_SOURCE_PATHS = 16;
@@ -96,6 +99,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
   const sessions = new Map();
   const sources = new Map();
   const timeline = new Map();
+  const timeline5m = new Map();
+  const distinctHosts = new Set();
   const learnedPaths = new Map();
   const riskFeed = [];
   const edges = []; // Reversible correlation edges: { aSid, bSid, reason, value }
@@ -159,7 +164,10 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         hosts: new Map(), // host -> { visited, count, firstTs }
         recent: [],
         lastInferred: null,
+        lastUa: '',
+        lastPath: '',
         maxRisk: 0,
+        signals: new Set(),
         techniques: new Set(),
         cookies: new Set(),
         callbacks: new Set(),
@@ -187,6 +195,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
 
   function markHost(session, host, { visited, ts }) {
     if (!host) return;
+    if (distinctHosts.size < MAX_DISTINCT_HOSTS) {
+      distinctHosts.add(String(host).slice(0, 128));
+    }
     let entry = session.hosts.get(host);
     if (!entry) {
       if (session.hosts.size >= MAX_HOSTS_PER_SESSION) {
@@ -238,7 +249,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     map.set(clean, prev + 1);
   }
 
-  function touchSource(ip, { ts, sid, proto, host, path, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, inferred, signals, techniques }) {
+  function touchSource(ip, { ts, sid, proto, host, path, ua, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, inferred, signals, techniques }) {
     if (!ip) return;
     const cleanIp = String(ip).slice(0, 64);
     let src = sources.get(cleanIp);
@@ -260,6 +271,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         lastSeen: ts,
         lastPath: '',
         lastHost: '',
+        lastUa: '',
         lastInferred: null,
         paths: new Map(),
         hosts: new Map(),
@@ -288,6 +300,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       src.lastHost = String(host).slice(0, 64);
       touchMapCounter(src.hosts, host, MAX_SOURCE_HOSTS);
     }
+    if (ua) {
+      src.lastUa = String(ua).slice(0, 200);
+    }
     if (inferred && typeof inferred === 'object') {
       src.lastInferred = inferred;
     }
@@ -302,21 +317,26 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     sources.set(cleanIp, src);
   }
 
-  function touchTimeline(ts, { isHighRisk, sawMcpTool, ip }) {
-    const bucketKey = Math.floor(ts / TIMELINE_BUCKET_MS) * TIMELINE_BUCKET_MS;
-    let b = timeline.get(bucketKey);
+  function touchTimelineMap(map, bucketMs, maxBuckets, ts, { isHighRisk, sawMcpTool, ip }) {
+    const bucketKey = Math.floor(ts / bucketMs) * bucketMs;
+    let b = map.get(bucketKey);
     if (!b) {
       b = { ts: bucketKey, requests: 0, highRisk: 0, mcpCalls: 0, ips: new Set() };
-      timeline.set(bucketKey, b);
-      while (timeline.size > MAX_TIMELINE_BUCKETS) {
-        const sortedKeys = [...timeline.keys()].sort((a, c) => a - c);
-        timeline.delete(sortedKeys[0]);
+      map.set(bucketKey, b);
+      while (map.size > maxBuckets) {
+        const sortedKeys = [...map.keys()].sort((a, c) => a - c);
+        map.delete(sortedKeys[0]);
       }
     }
     b.requests += 1;
     if (isHighRisk) b.highRisk += 1;
     if (sawMcpTool) b.mcpCalls += 1;
     if (ip && b.ips.size < MAX_BUCKET_IPS) b.ips.add(String(ip).slice(0, 64));
+  }
+
+  function touchTimeline(ts, meta) {
+    touchTimelineMap(timeline, TIMELINE_BUCKET_MS, MAX_TIMELINE_BUCKETS, ts, meta);
+    touchTimelineMap(timeline5m, TIMELINE_5M_BUCKET_MS, MAX_TIMELINE_5M_BUCKETS, ts, meta);
   }
 
   function ingest(record, { cookieId = null, callbackHost = null, mcpClient = null } = {}) {
@@ -369,6 +389,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     if (isHighRisk) funnel.high_risk_hits += 1;
     if (isBlocked) funnel.blocked_hits += 1;
 
+    const ua = typeof record.ua === 'string' && record.ua ? record.ua.slice(0, 200) : '';
+    if (ua) s.lastUa = ua;
+    if (record.path) s.lastPath = String(record.path).slice(0, 160);
     if (record.inferred && typeof record.inferred === 'object') {
       s.lastInferred = record.inferred;
     }
@@ -377,6 +400,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     }
     if (riskScore > s.maxRisk) {
       s.maxRisk = riskScore;
+    }
+    for (const sig of signals) {
+      if (s.signals.size < MAX_SOURCE_TAGS) s.signals.add(String(sig).slice(0, 48));
     }
     if (Array.isArray(record.techniques)) {
       for (const tech of record.techniques) {
@@ -390,6 +416,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       proto,
       host: record.host,
       path: record.path,
+      ua,
       bytes: respBytes,
       riskScore,
       isHighRisk,
@@ -553,22 +580,28 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       last_seen: src.lastSeen,
       last_path: src.lastPath,
       last_host: src.lastHost,
+      last_ua: src.lastUa,
       inferred: src.lastInferred,
+      signals: [...src.signals],
+      techniques: [...src.techniques],
       top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
       hosts_count: src.hosts.size,
       protocols: { ...src.protocols },
     }));
 
-    const timelineArr = [...timeline.values()]
-      .sort((a, b) => a.ts - b.ts)
-      .slice(-24)
-      .map((b) => ({
-        ts: b.ts,
-        requests: b.requests,
-        high_risk: b.highRisk,
-        mcp_calls: b.mcpCalls,
-        unique_ips: b.ips.size,
-      }));
+    const mapTimeline = (map, limit) =>
+      [...map.values()]
+        .sort((a, b) => a.ts - b.ts)
+        .slice(-limit)
+        .map((b) => ({
+          ts: b.ts,
+          requests: b.requests,
+          high_risk: b.highRisk,
+          mcp_calls: b.mcpCalls,
+          unique_ips: b.ips.size,
+        }));
+    const timelineArr = mapTimeline(timeline, 24);
+    const timeline5mArr = mapTimeline(timeline5m, 24);
 
     // Build global Source IP -> Host topology graph (bounded top nodes & edges)
     const topoSources = sortedSources.slice(0, 10).map((src) => ({
@@ -604,6 +637,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         linked_sessions: clusters.length + multiIpSoloSessions,
         mcp_calls: totalMcpCalls,
         unique_hosts: globalHostsCount,
+        distinct_hosts: distinctHosts.size,
         high_risk_hits: funnel.high_risk_hits,
         high_risk_ratio: totalRequests > 0 ? Number(((funnel.high_risk_hits / totalRequests) * 100).toFixed(1)) : 0,
         blocked_hits: funnel.blocked_hits,
@@ -615,6 +649,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       estimated: estimateTheoreticalCost(totalBaitTurns),
       sources_top: sourcesTop,
       timeline: timelineArr,
+      timeline_5m: timeline5mArr,
       funnel: { ...funnel },
       risk_feed: riskFeed.slice(-25).reverse(),
       global_topology: {
@@ -631,6 +666,11 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         mcp_calls: s.mcpCalls,
         visited_hosts: [...s.hosts.values()].filter((h) => h.visited).length,
         inferred: s.lastInferred,
+        mcp_client: s.mcpClient,
+        last_ua: s.lastUa,
+        last_path: s.lastPath,
+        last_seen: s.lastSeen,
+        signals: [...s.signals],
         max_risk: s.maxRisk,
         duration_ms: Math.max(0, s.lastSeen - s.firstSeen),
       })),
@@ -673,6 +713,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       last_seen: src.lastSeen,
       last_path: src.lastPath,
       last_host: src.lastHost,
+      last_ua: src.lastUa,
       inferred: src.lastInferred,
       protocols: { ...src.protocols },
       signals: [...src.signals],
@@ -693,6 +734,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       first_seen: s.firstSeen,
       last_seen: s.lastSeen,
       duration_ms: Math.max(0, s.lastSeen - s.firstSeen),
+      last_ua: s.lastUa,
+      last_path: s.lastPath,
+      signals: [...s.signals],
       observed: {
         requests: s.requests,
         bytes: s.bytes,

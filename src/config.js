@@ -12,7 +12,7 @@ export const DATA_LAYOUT = Object.freeze({
 export const SUPPORTED_MCP_VERSIONS = Object.freeze(['2025-06-18', '2025-03-26', '2024-11-05']);
 
 const HOST_MODES = new Set(['auto', 'wildcard', 'path']);
-const PROFILES = new Set(['freight']);
+const PROFILES = new Set(['freight', 'banking']);
 const TRAP_LANGS = new Set(['en', 'zh-CN', 'bilingual']);
 const DASH_LANGS = new Set(['auto', 'en', 'zh-CN']);
 const ALERT_LANGS = new Set(['en', 'zh-CN']);
@@ -139,6 +139,8 @@ export function loadConfig(env = process.env) {
   const trapDomain = env.TRAP_DOMAIN === undefined ? '' : String(env.TRAP_DOMAIN).trim().toLowerCase();
   const dataDir = env.TRAP_DATA_DIR === undefined || env.TRAP_DATA_DIR === '' ? './data' : String(env.TRAP_DATA_DIR).trim();
   const dashBind = env.DASH_BIND === undefined || env.DASH_BIND === '' ? '127.0.0.1' : String(env.DASH_BIND).trim();
+  const geoipDbPath = env.GEOIP_DB_PATH === undefined ? '' : String(env.GEOIP_DB_PATH).trim();
+  const geoipAsnDbPath = env.GEOIP_ASN_DB_PATH === undefined ? '' : String(env.GEOIP_ASN_DB_PATH).trim();
 
   return deepFreeze({
     dataDir,
@@ -154,6 +156,8 @@ export function loadConfig(env = process.env) {
     dashBind,
     dashLang,
     dashSecureCookie: readEnum(env, 'DASH_SECURE_COOKIE', 'auto', SECURE_COOKIE_MODES),
+    geoipDbPath,
+    geoipAsnDbPath,
     trustProxy,
     trustedProxyIps: readTrustedProxyIps(env),
     edgeSecret,

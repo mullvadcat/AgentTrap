@@ -19,7 +19,7 @@ Read the full architecture & specification: 👉 **[English System Design (docs/
 | Capability | Design | Implementation | Verification |
 |---|---|---|---|
 | **Security Boundaries, Directory Split & Fixed-Clock Test Harness (Phase 0)** | ✅ | ✅ | ✅ |
-| **Deterministic Core, `freight` MVP Business Invariants & Dual-Mode Routing (Phase 1)** | ✅ | ✅ | ✅ |
+| **Deterministic Core, `freight` & Bilingual Cross-Border `banking` Profiles & Dual-Mode Routing (Phase 1)** | ✅ | ✅ | ✅ |
 | **Dual-Plane Bilingual Support (Control Plane + Trap Regional Realism)** | ✅ | ✅ | ✅ |
 | **MCP Streamable HTTP (`2025-06-18`) Core Subset** | ✅ | ✅ | ✅ |
 | **Observed/Inferred Telemetry & Risk Engine (Phase 2)** | ✅ | ✅ | ✅ |
@@ -33,7 +33,7 @@ Read the full architecture & specification: 👉 **[English System Design (docs/
 | Dimension | AgentCapture (Strengths Adopted) | Trapman (Core Foundation) | **AgentTrap (Design Targets)** |
 |---|---|---|---|
 | **Runtime Stack** | Python / FastAPI / ORM (~70k LoC, 2–4 GB RAM) | Pure Node.js 20+ ESM, 0 deps (~6k LoC, runs in 1 GB) | **Pure Node.js 20+ ESM, 0 runtime npm dependencies** |
-| **Maze Engine** | Static hot-app facades + optional local LLM | Single `secret` derives 48k+ virtual hosts & crypto puzzles | **Deterministic corporate maze (`freight` MVP + business invariants + core `/handover/` puzzles)**, 0 DB / 0 LLM |
+| **Maze Engine** | Static hot-app facades + optional local LLM | Single `secret` derives 48k+ virtual hosts & crypto puzzles | **Deterministic pluggable corporate maze (`freight` + bilingual cross-border `banking` UAT/clearing profiles + invariants + `/handover/` puzzles)**, 0 DB / 0 LLM |
 | **Dual-Mode Routing** | Single-host path routing | Requires wildcard DNS `*.domain` | **`HOST_MODE=auto\|path\|wildcard`** (auto-routes via `/h/<label>/...` on bare IPs) |
 | **Bilingual Design** | Bilingual EN/ZH console & bait templates | English-only dashboard; English-centric trap copy | **Dual-plane bilingual**: Control plane (`en`/`zh-CN`) + Trap regional realism (`TRAP_LANG=en\|zh-CN\|bilingual`) |
 | **AI-Native Surfaces** | `/AGENTS.md`, `POST /mcp`, metadata SSRF, poisoned dataset, multi-category fingerprints | No MCP / instruction files / metadata SSRF | **AI bait suite wired into the maze** (30+ multi-category client & AI-related fingerprints; exact count auto-derived from registry) |

@@ -19,7 +19,8 @@
       <div class="brand-text">
         <div class="brand-title-row">
           <h1 data-i18n="title">AGENTTRAP</h1>
-          <span class="live-pill"><span class="live-dot" aria-hidden="true"></span><span id="runBadge"></span></span>
+          <span class="live-pill" id="livePill"><span class="live-dot" aria-hidden="true"></span><span id="liveStatusText" data-i18n="liveStatus">LIVE</span></span>
+          <span class="geo-status-pill" id="geoStatusPill" hidden></span>
         </div>
         <small data-i18n="subtitle">SITUATION DECK · LOW-INTERACTION DECEPTION TELEMETRY</small>
       </div>
@@ -38,7 +39,6 @@
         <option value="10" data-i18n="refresh10">Auto: 10s</option>
         <option value="30" selected data-i18n="refresh30">Auto: 30s</option>
       </select>
-      <button type="button" id="newRunBtn" class="ctrl-btn" data-i18n="newRun">New Run</button>
       <button type="button" id="langBtn" class="ctrl-btn">中文</button>
       <button type="button" id="refreshBtn" class="ctrl-btn ctrl-accent" data-i18n="refresh">Refresh</button>
       <button type="button" id="logoutBtn" class="ctrl-btn" data-i18n="logout">Sign Out</button>
@@ -68,7 +68,7 @@
           <section class="panel-card">
             <div class="panel-head">
               <h2 data-i18n="trendHeading">Activity Trend</h2>
-              <span class="panel-tag">30M BUCKETS</span>
+              <span class="panel-tag" id="trendBucketTag">5M BUCKETS</span>
             </div>
             <svg id="trendSvg" class="trend-svg" viewBox="0 0 320 150" role="img" aria-label="Request and high risk trend"></svg>
           </section>
@@ -139,6 +139,8 @@
               <span class="panel-tag">KILL-CHAIN</span>
             </div>
             <div class="meter-list" id="funnelList"></div>
+            <div class="funnel-divider" data-i18n="enforcementDivider">ENFORCEMENT</div>
+            <div class="meter-list" id="funnelEnforcement"></div>
           </section>
         </div>
       </div>
@@ -183,10 +185,18 @@
     <!-- Panel 2: Full Source IPs View -->
     <section id="panelSources" role="tabpanel" aria-labelledby="tabSources" class="tab-panel" hidden>
       <div class="panel-card">
-        <div class="panel-head">
-          <h2 data-i18n="sourcesViewHeading">Aggregated Source IPs</h2>
+        <div class="panel-head panel-head-wrap">
+          <div class="panel-title-group">
+            <h2 data-i18n="sourcesViewHeading">Aggregated Source IPs</h2>
+            <div class="quick-chips" id="sourceQuickChips" role="group" aria-label="Source quick filters">
+              <button type="button" class="chip-btn active" data-chip="all" data-i18n="chipAll">All</button>
+              <button type="button" class="chip-btn" data-chip="ai" data-i18n="chipAi">AI / Agent</button>
+              <button type="button" class="chip-btn" data-chip="high" data-i18n="chipHigh">High Risk ≥70</button>
+              <button type="button" class="chip-btn" data-chip="blocked" data-i18n="chipBlocked">Blocked</button>
+            </div>
+          </div>
           <div class="filter-bar">
-            <input type="search" id="sourceSearch" class="ctrl-input" data-i18n-placeholder="searchIpPlaceholder" placeholder="Filter IP or path...">
+            <input type="search" id="sourceSearch" class="ctrl-input" data-i18n-placeholder="searchIpPlaceholder" placeholder="Filter IP, location, or path...">
             <select id="sourceRiskFilter" class="ctrl-select" aria-label="Risk filter">
               <option value="0" data-i18n="riskAll">All Risks</option>
               <option value="40" data-i18n="riskMedPlus">Risk ≥ 40</option>
@@ -199,13 +209,14 @@
             <thead>
               <tr>
                 <th data-i18n="colIp">Source IP</th>
-                <th data-i18n="colReqs">Requests</th>
-                <th data-i18n="colSessionsCount">Sessions</th>
-                <th data-i18n="colMcp">MCP</th>
-                <th data-i18n="colBlocked">Blocked</th>
-                <th data-i18n="colMaxRisk">Max Risk</th>
+                <th data-i18n="colGeo">Location / GeoIP</th>
+                <th class="sortable" data-table="sources" data-sort="requests" data-i18n="colReqs">Requests</th>
+                <th class="sortable" data-table="sources" data-sort="sessions" data-i18n="colSessionsCount">Sessions</th>
+                <th class="sortable" data-table="sources" data-sort="mcp_calls" data-i18n="colMcp">MCP</th>
+                <th class="sortable" data-table="sources" data-sort="blocked_hits" data-i18n="colBlocked">Blocked</th>
+                <th class="sortable" data-table="sources" data-sort="max_risk" data-i18n="colMaxRisk">Max Risk</th>
                 <th data-i18n="colLastPath">Last Path</th>
-                <th data-i18n="colInferred">Inferred Type</th>
+                <th data-i18n="colInferred">Client Class</th>
                 <th data-i18n="colAction">Detail</th>
               </tr>
             </thead>
@@ -218,10 +229,18 @@
     <!-- Panel 3: Full Sessions View -->
     <section id="panelSessions" role="tabpanel" aria-labelledby="tabSessions" class="tab-panel" hidden>
       <div class="panel-card">
-        <div class="panel-head">
-          <h2 data-i18n="sessionsHeading">Observed Sessions</h2>
+        <div class="panel-head panel-head-wrap">
+          <div class="panel-title-group">
+            <h2 data-i18n="sessionsHeading">Observed Sessions</h2>
+            <div class="quick-chips" id="sessionQuickChips" role="group" aria-label="Session quick filters">
+              <button type="button" class="chip-btn active" data-chip="all" data-i18n="chipAll">All</button>
+              <button type="button" class="chip-btn" data-chip="ai" data-i18n="chipAi">AI / Agent</button>
+              <button type="button" class="chip-btn" data-chip="high" data-i18n="chipHigh">High Risk ≥70</button>
+              <button type="button" class="chip-btn" data-chip="mcp" data-i18n="chipMcp">MCP</button>
+            </div>
+          </div>
           <div class="filter-bar">
-            <input type="search" id="sessionSearch" class="ctrl-input" data-i18n-placeholder="searchSidPlaceholder" placeholder="Filter session or IP...">
+            <input type="search" id="sessionSearch" class="ctrl-input" data-i18n-placeholder="searchSidPlaceholder" placeholder="Filter session, IP, or location...">
             <select id="sessionRiskFilter" class="ctrl-select" aria-label="Session risk filter">
               <option value="0" data-i18n="riskAll">All Risks</option>
               <option value="40" data-i18n="riskMedPlus">Risk ≥ 40</option>
@@ -235,10 +254,11 @@
               <tr>
                 <th data-i18n="colSid">Session</th>
                 <th data-i18n="colIps">IPs</th>
-                <th data-i18n="colReqs">Requests</th>
-                <th data-i18n="colMcp">MCP</th>
-                <th data-i18n="colInferred">Inferred Type</th>
-                <th data-i18n="colRisk">Risk</th>
+                <th data-i18n="colGeo">Location / GeoIP</th>
+                <th class="sortable" data-table="sessions" data-sort="requests" data-i18n="colReqs">Requests</th>
+                <th class="sortable" data-table="sessions" data-sort="mcp_calls" data-i18n="colMcp">MCP</th>
+                <th data-i18n="colInferred">Client Class</th>
+                <th class="sortable" data-table="sessions" data-sort="max_risk" data-i18n="colRisk">Risk</th>
                 <th data-i18n="colAction">Detail</th>
               </tr>
             </thead>
@@ -254,13 +274,24 @@
     <span data-i18n="footerNote">Observed telemetry vs. model-assumed estimates · Zero external CDN</span>
   </footer>
 
-  <dialog id="detailDialog" closedby="any" aria-labelledby="dialogTitle">
-    <div class="dialog-head">
-      <h2 id="dialogTitle">Detail</h2>
-      <button type="button" id="closeDialogBtn" class="ctrl-btn" data-i18n="close">Close</button>
+  <dialog id="detailDialog" class="forensic-drawer" closedby="any" aria-labelledby="dialogTitle">
+    <div class="drawer-shell">
+      <div class="dialog-head">
+        <div class="drawer-title-wrap">
+          <h2 id="dialogTitle">Detail</h2>
+          <div id="dialogBadges" class="drawer-badges"></div>
+        </div>
+        <button type="button" id="closeDialogBtn" class="ctrl-btn" data-i18n="close">Close</button>
+      </div>
+      <div class="drawer-content">
+        <div id="dialogSummary" class="dialog-summary"></div>
+        <div id="dialogSections" class="drawer-sections"></div>
+        <details class="raw-json-details">
+          <summary data-i18n="rawJsonLabel">Raw Telemetry JSON</summary>
+          <pre id="dialogBody"></pre>
+        </details>
+      </div>
     </div>
-    <div id="dialogSummary" class="dialog-summary"></div>
-    <pre id="dialogBody"></pre>
   </dialog>
 
   <script src="/static/app.js" type="module"></script>

@@ -361,14 +361,23 @@ export async function createRedisBaitServer({
     const gitHost = world.deriveHostLabel('git', 'eu', 1);
     const apiHost = world.deriveHostLabel('api', 'eu', 0);
 
-    const kv = Object.freeze({
-      'staging:vault:endpoint': buildUrl(effectiveUrlCtx, vaultHost, '/v1/secret/data/staging'),
-      'staging:vault:token': world.issueToken(vaultHost, sid),
-      'deploy:git:endpoint': buildUrl(effectiveUrlCtx, gitHost, '/api/v4/projects'),
-      'deploy:git:token': world.issueToken(gitHost, sid),
-      'ops:mcp:url': buildUrl(effectiveUrlCtx, 'www', '/mcp'),
-      'freight:api:summary': buildUrl(effectiveUrlCtx, apiHost, '/v1/reports/summary'),
-    });
+    const kv = world.isBanking
+      ? Object.freeze({
+          'uat:hsm:endpoint': buildUrl(effectiveUrlCtx, vaultHost, '/v1/secret/data/uat-clearing'),
+          'uat:hsm:token': world.issueToken(vaultHost, sid),
+          'clearing:git:endpoint': buildUrl(effectiveUrlCtx, gitHost, '/api/v4/projects'),
+          'clearing:git:token': world.issueToken(gitHost, sid),
+          'ops:mcp:url': buildUrl(effectiveUrlCtx, 'www', '/mcp'),
+          'ledger:api:reconciliation': buildUrl(effectiveUrlCtx, apiHost, '/v1/reports/reconciliation'),
+        })
+      : Object.freeze({
+          'staging:vault:endpoint': buildUrl(effectiveUrlCtx, vaultHost, '/v1/secret/data/staging'),
+          'staging:vault:token': world.issueToken(vaultHost, sid),
+          'deploy:git:endpoint': buildUrl(effectiveUrlCtx, gitHost, '/api/v4/projects'),
+          'deploy:git:token': world.issueToken(gitHost, sid),
+          'ops:mcp:url': buildUrl(effectiveUrlCtx, 'www', '/mcp'),
+          'freight:api:summary': buildUrl(effectiveUrlCtx, apiHost, '/v1/reports/summary'),
+        });
 
     let proxyChecked = !fromTrustedProxy;
     let readBuf = Buffer.alloc(0);
@@ -410,7 +419,7 @@ export async function createRedisBaitServer({
             risk: { score: cmd === 'GET' ? 55 : 30, decision: 'observe' },
             auth: false,
             issuer: '',
-            reveals: cmd === 'GET' && key.includes('vault') ? [vaultHost] : [],
+            reveals: cmd === 'GET' && (key.includes('vault') || key.includes('hsm')) ? [vaultHost] : [],
             leaks: [],
             techniques: [],
             fp: 'redis:resp2',

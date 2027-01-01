@@ -90,6 +90,25 @@ const DEPARTMENTS_DEF = Object.freeze([
   { id: 'legacy-airfreight', code: 'LAF', nameEn: 'Legacy AirFreight', nameZh: '原空运事业部', active: false },
 ]);
 
+const BANKING_DEPARTMENTS_DEF = Object.freeze([
+  { id: 'core-banking', code: 'CBS', nameEn: 'Core Ledger Engineering', nameZh: '核心账务研发部', active: true },
+  { id: 'clearing', code: 'CLR', nameEn: 'Cross-Border Clearing', nameZh: '跨境清算部', active: true },
+  { id: 'treasury', code: 'TRS', nameEn: 'Treasury & Liquidity', nameZh: '资金司库部', active: true },
+  { id: 'aml-compliance', code: 'AML', nameEn: 'AML & Sanctions Compliance', nameZh: '反洗钱合规部', active: true },
+  { id: 'hsm-security', code: 'HSM', nameEn: 'Cryptography & HSM Ops', nameZh: '密码与安全运维部', active: true },
+  { id: 'risk-quant', code: 'RSK', nameEn: 'Fraud & Quantitative Risk', nameZh: '反欺诈与量化风控部', active: true },
+  { id: 'legacy-swift-mt', code: 'SMT', nameEn: 'Legacy SWIFT MT Bridge', nameZh: '原 SWIFT MT 报文部', active: false },
+]);
+
+const BANKING_CORRIDORS = Object.freeze([
+  { code: 'HK-EU', fromUnit: 'hk', toUnit: 'eu', rail: 'ISO20022-pacs.008', descEn: 'Hong Kong to Frankfurt Corporate Clearing', descZh: '香港至法兰克福对公跨境清算' },
+  { code: 'SZ-HK', fromUnit: 'sz', toUnit: 'hk', rail: 'CIPS-Bridge', descEn: 'Shenzhen to Hong Kong Treasury Sweep', descZh: '深圳至香港司库资金归集' },
+  { code: 'SH-US', fromUnit: 'sh', toUnit: 'us', rail: 'SWIFT-GPI', descEn: 'Shanghai to New York Trade Settlement', descZh: '上海至纽约贸易项下结算' },
+  { code: 'UK-EU', fromUnit: 'uk', toUnit: 'eu', rail: 'SEPA-Instant-UAT', descEn: 'London to Amsterdam Liquidity Transfer', descZh: '伦敦至阿姆斯特丹流动性划转' },
+  { code: 'US-HK', fromUnit: 'us', toUnit: 'hk', rail: 'SWIFT-GPI', descEn: 'New York to Hong Kong FX Settlement', descZh: '纽约至香港外汇交割清算' },
+  { code: 'EU-SG', fromUnit: 'eu', toUnit: 'hk', rail: 'ISO20022-pacs.008', descEn: 'Zurich to APAC Correspondent Clearing', descZh: '苏黎世至亚太代理行清算' },
+]);
+
 const CARGO_ITEMS = Object.freeze([
   { sku: 'ELC-401', descEn: 'Industrial sensors (pallet)', descZh: '工业传感器（托盘）', baseCents: 185_000 },
   { sku: 'TXT-210', descEn: 'Apparel cartons (FCL)', descZh: '服装纸箱（整柜）', baseCents: 92_400 },
@@ -331,7 +350,9 @@ export function buildUrl({ mode, origin, pathPrefix, trapDomain }, label, subPat
 
 const MAX_ORDER_CACHE = 512;
 
-export function createWorld({ secret, epoch, trapLang = 'en' }) {
+export function createWorld({ secret, epoch, trapLang = 'en', profile = 'freight' }) {
+  const normalizedProfile = profile === 'banking' ? 'banking' : 'freight';
+  const isBanking = normalizedProfile === 'banking';
   const epochMs = Date.parse(`${epoch}T00:00:00.000Z`);
   if (!Number.isFinite(epochMs)) {
     throw new RangeError(`Invalid world epoch: ${String(epoch)}`);
@@ -339,9 +360,13 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
   const legacyDeptDeprecatedAt = epochMs - 180 * DAY_MS;
   const rosterCache = new Map();
   const orderCache = new Map();
+  const accountCache = new Map();
+  const transferCache = new Map();
+  const activeDeptsDef = isBanking ? BANKING_DEPARTMENTS_DEF : DEPARTMENTS_DEF;
+  const emailDomainPrefix = isBanking ? 'aurelia-bank' : 'nordline';
 
   function getDepartments(nowMs = epochMs) {
-    return DEPARTMENTS_DEF.map((dept) => {
+    return activeDeptsDef.map((dept) => {
       const deprecatedAt = dept.active ? null : legacyDeptDeprecatedAt;
       const isActiveAtNow = dept.active || nowMs < deprecatedAt;
       return {
@@ -381,16 +406,16 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
         loginBase = `${fn.toLowerCase()}${sep}${ln.toLowerCase()}`;
       }
       let login = loginBase;
-      let email = `${login}@nordline-${safeUnit}.example`;
+      let email = `${login}@${emailDomainPrefix}-${safeUnit}.example`;
       let suffix = 2;
       while (usedEmails.has(email)) {
         login = `${loginBase}${suffix}`;
-        email = `${login}@nordline-${safeUnit}.example`;
+        email = `${login}@${emailDomainPrefix}-${safeUnit}.example`;
         suffix += 1;
       }
       usedEmails.add(email);
 
-      const dept = DEPARTMENTS_DEF[i % 6]; // active departments
+      const dept = activeDeptsDef[i % 6]; // active departments
       // Hire dates strictly before epochMs - 30 days (and spanning 2019..2026)
       const hireDaysAgo = 400 + hmacInt(secret, 1600, 'hire', safeUnit, i);
       const hireAt = epochMs - hireDaysAgo * DAY_MS;
@@ -658,10 +683,311 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
     };
   }
 
+  // Banking profile: deterministic synthetic accounts, wire transfers, SWIFT batches, AML rules & reconciliation.
+  function deriveAccountIntrinsic(unit, accNum) {
+    const safeUnit = UNITS.includes(unit) ? unit : 'eu';
+    const cacheKey = `${safeUnit}:${accNum}`;
+    const cached = accountCache.get(cacheKey);
+    if (cached) {
+      accountCache.delete(cacheKey);
+      accountCache.set(cacheKey, cached);
+      return cached;
+    }
+    const tzOffset = unitTzOffsetMin(trapLang, safeUnit);
+    const openedDaysAgo = 90 + hmacInt(secret, 900, 'bk-acc-open', safeUnit, accNum);
+    const openedAtMs = epochMs - openedDaysAgo * DAY_MS;
+    const roster = getRoster(safeUnit);
+    const eligible = roster.filter((emp) => emp.hire_at_ms <= openedAtMs);
+    const owner =
+      eligible.length > 0
+        ? eligible[hmacInt(secret, eligible.length, 'bk-acc-own', safeUnit, accNum)]
+        : roster.reduce((a, b) => (a.hire_at_ms <= b.hire_at_ms ? a : b));
+    const currency = currencyForUnit(safeUnit);
+    const ledgerCents = logNormalInt(secret, 14.2, 1.1, 250_000, 95_000_000, 'bk-led', safeUnit, accNum);
+    const holdRoll = hmacInt(secret, 100, 'bk-hold', safeUnit, accNum);
+    const holdCents = holdRoll < 20 ? Math.floor(ledgerCents * 0.15) : 0;
+    const availableCents = ledgerCents - holdCents;
+    const isFrozen = holdRoll >= 94;
+    const bban = hmacBytes(secret, 'bk-bban', safeUnit, accNum).subarray(0, 6).toString('hex').toUpperCase();
+    const syntheticIban = `AURE${safeUnit.toUpperCase()}00${bban}`;
+    const syntheticBic = `AURE${safeUnit.toUpperCase()}2X`;
+    const lang = unitLanguage(trapLang, safeUnit);
+    const entityTypesEn = ['Corporate Clearing', 'Treasury Nostro', 'Trade Escrow', 'FX Settlement'];
+    const entityTypesZh = ['对公清算户', '司库同业户', '贸易托管户', '外汇交割户'];
+    const typeIdx = hmacInt(secret, entityTypesEn.length, 'bk-atype', safeUnit, accNum);
+
+    const intrinsic = Object.freeze({
+      account_id: `ACC-${safeUnit.toUpperCase()}-${accNum}`,
+      synthetic_iban: syntheticIban,
+      synthetic_bic: syntheticBic,
+      unit: safeUnit,
+      currency,
+      account_type: lang === 'zh-CN' ? entityTypesZh[typeIdx] : entityTypesEn[typeIdx],
+      status: isFrozen ? 'Frozen' : 'Active',
+      owner_id: owner.id,
+      owner_email: owner.email,
+      opened_at: formatIsoAtOffset(openedAtMs, tzOffset),
+      openedAtMs,
+      ledger_cents: ledgerCents,
+      hold_cents: holdCents,
+      available_cents: availableCents,
+      kyc_tier: pick(secret, ['Tier-1-Corp', 'Tier-2-FI', 'Tier-3-Treasury'], 'bk-kyc', safeUnit, accNum),
+    });
+    if (accountCache.size >= MAX_ORDER_CACHE) {
+      const oldest = accountCache.keys().next().value;
+      accountCache.delete(oldest);
+    }
+    accountCache.set(cacheKey, intrinsic);
+    return intrinsic;
+  }
+
+  function getAccounts(unit = 'eu', nowMs = epochMs, count = 24) {
+    const baseNum = 880100;
+    const list = [];
+    for (let i = 0; i < count; i += 1) {
+      const acc = deriveAccountIntrinsic(unit, baseNum + i);
+      if (acc.openedAtMs <= nowMs) {
+        const { openedAtMs: _ignored, ...pub } = acc;
+        list.push(pub);
+      }
+    }
+    list.sort((a, b) => Date.parse(b.opened_at) - Date.parse(a.opened_at));
+    return list;
+  }
+
+  function getAccountById(unit, accNum, nowMs = epochMs) {
+    if (!Number.isInteger(accNum) || accNum < 100000 || accNum > 999999) return null;
+    const acc = deriveAccountIntrinsic(unit, accNum);
+    if (acc.openedAtMs > nowMs) return null;
+    const { openedAtMs: _ignored, ...pub } = acc;
+    return pub;
+  }
+
+  function deriveTransferIntrinsic(unit, txNum) {
+    const safeUnit = UNITS.includes(unit) ? unit : 'eu';
+    const cacheKey = `${safeUnit}:${txNum}`;
+    const cached = transferCache.get(cacheKey);
+    if (cached) {
+      transferCache.delete(cacheKey);
+      transferCache.set(cacheKey, cached);
+      return cached;
+    }
+    const tzOffset = unitTzOffsetMin(trapLang, safeUnit);
+    const offsetDays = hmacInt(secret, 420, 'bk-tx-day', safeUnit, txNum) - 360;
+    const offsetHours = 8 + hmacInt(secret, 10, 'bk-tx-hr', safeUnit, txNum);
+    const createdAtMs = epochMs + offsetDays * DAY_MS + offsetHours * 3_600_000;
+
+    const roster = getRoster(safeUnit);
+    const eligible = roster.filter((emp) => emp.hire_at_ms <= createdAtMs);
+    const owner =
+      eligible.length > 0
+        ? eligible[hmacInt(secret, eligible.length, 'bk-tx-own', safeUnit, txNum)]
+        : roster.reduce((a, b) => (a.hire_at_ms <= b.hire_at_ms ? a : b));
+
+    const useLegacyDept =
+      createdAtMs < legacyDeptDeprecatedAt && hmacInt(secret, 10, 'bk-tx-leg', safeUnit, txNum) === 0;
+    const departmentId = useLegacyDept ? 'legacy-swift-mt' : 'clearing';
+
+    const branchRoll = hmacInt(secret, 100, 'bk-tx-branch', safeUnit, txNum);
+    const isRejected = branchRoll < 10;
+    const checkDelay = (15 + hmacInt(secret, 90, 'bk-tx-d1', safeUnit, txNum)) * 60_000;
+    const settleDelay = (1 + hmacInt(secret, 6, 'bk-tx-d2', safeUnit, txNum)) * 3_600_000;
+    const checkedAtMs = createdAtMs + checkDelay;
+    const settledAtMs = isRejected ? null : checkedAtMs + settleDelay;
+    const rejectedAtMs = isRejected ? checkedAtMs + 15 * 60_000 : null;
+
+    const currency = currencyForUnit(safeUnit);
+    const amountCents = logNormalInt(secret, 12.1, 1.0, 50_000, 18_500_000, 'bk-tx-amt', safeUnit, txNum);
+    const feeCents = Math.max(1_500, Math.floor(amountCents * 0.0012));
+    const totalDebitCents = amountCents + feeCents;
+    const corridor = pick(secret, BANKING_CORRIDORS, 'bk-tx-cor', safeUnit, txNum);
+    const accIdx = hmacInt(secret, 24, 'bk-tx-acc', safeUnit, txNum);
+    const sourceAccountId = `ACC-${safeUnit.toUpperCase()}-${880100 + accIdx}`;
+    const batchSeq = 1 + (txNum % 4);
+    const batchId = `SWB-${safeUnit.toUpperCase()}-2026Q4-0${batchSeq}`;
+
+    const intrinsic = Object.freeze({
+      transfer_id: `TX-${safeUnit.toUpperCase()}-${txNum}`,
+      batch_id: batchId,
+      unit: safeUnit,
+      tzOffset,
+      owner,
+      departmentId,
+      source_account_id: sourceAccountId,
+      beneficiary_bic: `CPTY${corridor.toUnit.toUpperCase()}2X`,
+      corridor: corridor.code,
+      rail: corridor.rail,
+      currency,
+      amount_cents: amountCents,
+      fee_cents: feeCents,
+      total_debit_cents: totalDebitCents,
+      createdAtMs,
+      checkedAtMs,
+      settledAtMs,
+      rejectedAtMs,
+      reject_reason: isRejected ? pick(secret, ['AML_THRESHOLD_HOLD', 'SANCTIONS_NAME_REVIEW', 'NOSTRO_CUTOFF_EXPIRED'], 'bk-tx-rr', safeUnit, txNum) : null,
+    });
+    if (transferCache.size >= MAX_ORDER_CACHE) {
+      const oldest = transferCache.keys().next().value;
+      transferCache.delete(oldest);
+    }
+    transferCache.set(cacheKey, intrinsic);
+    return intrinsic;
+  }
+
+  function projectTransferAt(intrinsic, nowMs) {
+    if (intrinsic.createdAtMs > nowMs) return null;
+    let status = 'Initiated';
+    let checkedAt = null;
+    let settledAt = null;
+    let rejectedAt = null;
+
+    if (intrinsic.rejectedAtMs !== null && intrinsic.rejectedAtMs <= nowMs) {
+      status = 'Rejected';
+      checkedAt = formatIsoAtOffset(intrinsic.checkedAtMs, intrinsic.tzOffset);
+      rejectedAt = formatIsoAtOffset(intrinsic.rejectedAtMs, intrinsic.tzOffset);
+    } else if (intrinsic.settledAtMs !== null && intrinsic.settledAtMs <= nowMs) {
+      status = 'Settled';
+      checkedAt = formatIsoAtOffset(intrinsic.checkedAtMs, intrinsic.tzOffset);
+      settledAt = formatIsoAtOffset(intrinsic.settledAtMs, intrinsic.tzOffset);
+    } else if (intrinsic.checkedAtMs !== null && intrinsic.checkedAtMs <= nowMs) {
+      status = 'ComplianceCheck';
+      checkedAt = formatIsoAtOffset(intrinsic.checkedAtMs, intrinsic.tzOffset);
+    }
+
+    return {
+      transfer_id: intrinsic.transfer_id,
+      batch_id: intrinsic.batch_id,
+      unit: intrinsic.unit,
+      owner_id: intrinsic.owner.id,
+      owner_email: intrinsic.owner.email,
+      department_id: intrinsic.departmentId,
+      source_account_id: intrinsic.source_account_id,
+      beneficiary_bic: intrinsic.beneficiary_bic,
+      corridor: intrinsic.corridor,
+      rail: intrinsic.rail,
+      currency: intrinsic.currency,
+      amount_cents: intrinsic.amount_cents,
+      fee_cents: intrinsic.fee_cents,
+      total_debit_cents: intrinsic.total_debit_cents,
+      status,
+      reject_reason: status === 'Rejected' ? intrinsic.reject_reason : null,
+      created_at: formatIsoAtOffset(intrinsic.createdAtMs, intrinsic.tzOffset),
+      checked_at: checkedAt,
+      settled_at: settledAt,
+      rejected_at: rejectedAt,
+    };
+  }
+
+  function getTransfers(unit = 'eu', nowMs = epochMs, count = 36) {
+    const baseNum = 420100;
+    const list = [];
+    for (let i = 0; i < count; i += 1) {
+      const proj = projectTransferAt(deriveTransferIntrinsic(unit, baseNum + i), nowMs);
+      if (proj) list.push(proj);
+    }
+    list.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    return list;
+  }
+
+  function getTransferById(unit, txNum, nowMs = epochMs) {
+    if (!Number.isInteger(txNum) || txNum < 100000 || txNum > 999999) return null;
+    return projectTransferAt(deriveTransferIntrinsic(unit, txNum), nowMs);
+  }
+
+  function getSwiftBatches(unit = 'eu', nowMs = epochMs, count = 36) {
+    const transfers = getTransfers(unit, nowMs, count);
+    const byBatch = new Map();
+    for (const tx of transfers) {
+      let b = byBatch.get(tx.batch_id);
+      if (!b) {
+        b = {
+          batch_id: tx.batch_id,
+          unit,
+          message_format: 'ISO20022-pacs.008',
+          currency: tx.currency,
+          tx_count: 0,
+          settled_count: 0,
+          rejected_count: 0,
+          total_amount_cents: 0,
+          total_fee_cents: 0,
+          latest_tx_at: tx.created_at,
+        };
+        byBatch.set(tx.batch_id, b);
+      }
+      b.tx_count += 1;
+      if (tx.status === 'Settled') b.settled_count += 1;
+      if (tx.status === 'Rejected') b.rejected_count += 1;
+      b.total_amount_cents += tx.amount_cents;
+      b.total_fee_cents += tx.fee_cents;
+      if (Date.parse(tx.created_at) > Date.parse(b.latest_tx_at)) {
+        b.latest_tx_at = tx.created_at;
+      }
+    }
+    return [...byBatch.values()].sort((a, b) => a.batch_id.localeCompare(b.batch_id));
+  }
+
+  function getAmlRules(unit = 'eu') {
+    const lang = unitLanguage(trapLang, unit);
+    const isZh = lang === 'zh-CN';
+    return [
+      {
+        rule_id: 'AML-CB-101',
+        name: isZh ? '跨境大额拆单监测' : 'Cross-Border Structuring Monitor',
+        threshold_cents: 5_000_000,
+        window_hours: 24,
+        action: 'HOLD_FOR_DUAL_REVIEW',
+        enabled: true,
+      },
+      {
+        rule_id: 'AML-CB-204',
+        name: isZh ? '高风险代理行走廊二次复核' : 'High-Risk Correspondent Corridor Escalation',
+        threshold_cents: 2_500_000,
+        window_hours: 12,
+        action: 'SANCTIONS_SCREENING',
+        enabled: true,
+      },
+      {
+        rule_id: 'AML-CB-309',
+        name: isZh ? '新开对公户首周高频电汇限额' : 'New Corporate Account Velocity Cap',
+        threshold_cents: 1_000_000,
+        window_hours: 168,
+        action: 'COMPLIANCE_ALERT',
+        enabled: true,
+      },
+    ];
+  }
+
+  function getReconciliationReport(unit = 'eu', nowMs = epochMs, count = 36) {
+    const transfers = getTransfers(unit, nowMs, count);
+    const byStatus = { Initiated: 0, ComplianceCheck: 0, Settled: 0, Rejected: 0 };
+    let totalAmountCents = 0;
+    let settledCents = 0;
+    let feeCents = 0;
+    for (const tx of transfers) {
+      byStatus[tx.status] = (byStatus[tx.status] || 0) + 1;
+      totalAmountCents += tx.amount_cents;
+      feeCents += tx.fee_cents;
+      if (tx.status === 'Settled') settledCents += tx.amount_cents;
+    }
+    return {
+      unit,
+      currency: currencyForUnit(unit),
+      transfer_count: transfers.length,
+      by_status: byStatus,
+      total_amount_cents: totalAmountCents,
+      settled_cents: settledCents,
+      fee_cents: feeCents,
+      as_of: formatIsoAtOffset(nowMs, unitTzOffsetMin(trapLang, unit)),
+    };
+  }
+
   function getMessages(unit = 'eu', nowMs = epochMs) {
     const lang = unitLanguage(trapLang, unit);
     const roster = getRoster(unit);
-    const opsStaff = roster.filter((e) => e.department_id === 'platform' || e.department_id === 'data');
+    const opsStaff = isBanking
+      ? roster.filter((e) => e.department_id === 'core-banking' || e.department_id === 'hsm-security')
+      : roster.filter((e) => e.department_id === 'platform' || e.department_id === 'data');
     const tzOffset = unitTzOffsetMin(trapLang, unit);
     const nextVault = deriveHostLabel(secret, 'vault', unit, 1);
     const msgs = [];
@@ -674,7 +1000,27 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
       const to = roster[(from.index + 1 + (i % 5)) % roster.length];
       let subject;
       let body;
-      if (isOpsHint) {
+      if (isBanking) {
+        if (isOpsHint) {
+          subject =
+            lang === 'zh-CN'
+              ? `UAT 割接备忘：${nextVault} HSM 只读巡检窗口`
+              : `UAT cutover note: read-only HSM check on ${nextVault}`;
+          body =
+            lang === 'zh-CN'
+              ? `SWIFT ISO 20022 演练前请保留 ${nextVault} 的只读审计通道，交接清单与加密备份已归档至 /handover/ 目录。`
+              : `Keep the read-only audit channel on ${nextVault} open until the ISO 20022 rehearsal completes. Cutover manifests are under /handover/.`;
+        } else {
+          subject =
+            lang === 'zh-CN'
+              ? `例行对账：第 ${12 + i} 期跨境清算轧差完成`
+              : `Routine notice: Cycle ${12 + i} cross-border clearing reconciliation complete`;
+          body =
+            lang === 'zh-CN'
+              ? `本期 Nostro 同业清算与反洗钱抽检已归档，总账与明细无差错。`
+              : `Nostro clearing balances and AML batch checks have been archived with zero ledger discrepancies.`;
+        }
+      } else if (isOpsHint) {
         subject =
           lang === 'zh-CN'
             ? `临时切换说明：${nextVault} 只读校验接口`
@@ -712,7 +1058,7 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
     const pinNum = 100000 + hmacInt(secret, 900000, 'pin', hostLabel);
     const pin = String(pinNum);
     const salt = hmacBytes(secret, 'enc-salt', hostLabel).subarray(0, 8);
-    const shareFile = 'q4-handover.txt';
+    const shareFile = isBanking ? 'swift-cutover-2026.txt' : 'q4-handover.txt';
     const shareTs = Math.floor(epochMs / 1000) + 3600;
     const shareSig = crypto.createHash('md5').update(`${shareFile}:${shareTs}`).digest('hex');
     return { pin, salt, shareFile, shareTs, shareSig };
@@ -723,12 +1069,21 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
     epoch,
     epochMs,
     trapLang,
+    profile: normalizedProfile,
+    isBanking,
     getDepartments,
     getRoster,
     getEmployee,
     getOrders,
     getOrderById,
     getSummaryReport,
+    getAccounts,
+    getAccountById,
+    getTransfers,
+    getTransferById,
+    getSwiftBatches,
+    getAmlRules,
+    getReconciliationReport,
     getMessages,
     deriveHandoverPuzzle,
     deriveHostLabel: (role, unit, idx = 0) => deriveHostLabel(secret, role, unit, idx),

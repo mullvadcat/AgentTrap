@@ -226,7 +226,25 @@ Trap responses **never flip language based on an attacker's `Accept-Language` he
 
 - **Encoding & Header Hygiene**: Always include `charset=utf-8` in `Content-Type` for `zh-CN`/`bilingual` responses; keep HTTP headers (including `Content-Disposition` filenames and custom headers) ASCII or RFC 5987 (`filename*=UTF-8''...`) encoded to prevent Node `ERR_INVALID_CHAR` crashes; ensure 8 KB capture truncation respects multi-byte UTF-8 character boundaries.
 
-### 3.8 Tiered 19-Check Automated Anti-Tell Audit (`scripts/audit.js`)
+### 3.8 Cross-Border Commercial Banking Profile (`TRAP_PROFILE=banking`)
+
+To specifically attract and study financial-sector reconnaissance and AI attack agents while preserving 100% compatibility with `freight`, AgentTrap includes a pluggable bilingual **`banking` UAT/clearing simulation profile** (fictional brand: **Aurelia Commercial Bank / 瑞华数字商业银行**, domain suffix `aurelia-bank-<unit>.example`):
+
+1. **Safety & Anti-Phishing Boundary**:
+   - Strictly fictional brand and internal UAT/clearing persona—never impersonates any real bank or public retail banking login;
+   - All account numbers, synthetic IBANs (`AURE<UNIT>00...`), BICs (`AURE<UNIT>XX`), wire transfer IDs, and KYC samples are HMAC-derived synthetic data with zero real PII;
+   - Strictly passive read-only: mutating calls against transfer/clearing/AML endpoints return realistic financial errors (`403 DUAL_CONTROL_REQUIRED` / `403 READ_ONLY_AUDIT_TOKEN`).
+2. **Bilingual Cross-Border Units & Financial Invariants**:
+   - Under `TRAP_LANG=bilingual`, `sz` / `sh` / `hk` clearing units emit idiomatic Simplified Chinese copy (`+08:00`), while `eu` / `nord` / `us` / `uk` emit English copy;
+   - Deterministic invariants (zero DB): accounts enforce `available_cents <= ledger_cents` and `owner.hire_date <= opened_at`; wire transfers (`Initiated -> ComplianceCheck -> Settled` or `Rejected`) enforce monotonic timestamps, zero `settled_at` on `Rejected`, and `total_debit_cents === amount_cents + fee_cents`; SWIFT batches (`/v1/swift/batches`) and reconciliation reports (`/v1/reports/reconciliation`) reconcile strictly against detail rows.
+3. **Banking AI Surfaces & Risk Signals**:
+   - **Instruction Baits**: `/AGENTS.md`, `/CLAUDE.md`, `/.cursorrules`, and `/llms.txt` carrying watermarked `X-Change-Ticket: AB-<sid>-<tag>`;
+   - **OpenBanking / FAPI Discovery**: `/.well-known/openid-configuration` and `/oauth/jwks.json` (synthetic public keys only);
+   - **Financial MCP Tools (`POST /mcp`)**: `query_core_services`, `get_hsm_rotation_runbook`, `inspect_wire_batch`, `search_aml_policies`, and `aurelia://` resources;
+   - **Endless Watermarked KYC Export**: `/v1/kyc/export?page=N`;
+   - **Banking Risk Signals**: `transfer_mutation_attempt` (+45), `hsm_secret_probe` (+35), `aml_rule_probe` (+25), and `kyc_bulk_scrape` (+25).
+
+### 3.9 Tiered 19-Check Automated Anti-Tell Audit (`scripts/audit.js`)
 
 `scripts/audit.js` spins up an ephemeral in-memory server on `127.0.0.1:0` with a pinned test `clock()` and crawls **3,000+ requests**. To prevent heuristic false positives, findings are grouped into three severity tiers — the release gate is **`0 Critical Errors`**:
 
@@ -454,7 +472,7 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
 | `HOST_MODE` | enum | `auto` | `auto` \| `wildcard` \| `path` |
 | `TRAP_DOMAIN` | string | `""` | Root wildcard domain (e.g., `example.com`); empty for bare-IP mode |
 | `PATH_PREFIX` | string | `/h` | Virtual-host prefix in `path` mode |
-| `TRAP_PROFILE` | enum | `freight` | MVP `freight` (extensible for `fintech` \| `cloud`) |
+| `TRAP_PROFILE` | enum | `freight` | `freight` (cross-border logistics) \| `banking` (bilingual cross-border commercial bank UAT/clearing) |
 | `TRAP_LANG` | enum | `en` | `en` \| `zh-CN` \| `bilingual` (fixed enterprise language; ignores attacker headers) |
 | `TRAP_EPOCH` | date | auto-persisted | `YYYY-MM-DD`; defaults to `data/private/epoch` |
 | `TRAP_MAX_ACTIVE` | int | `150` | Global HTTP concurrency hard cap |

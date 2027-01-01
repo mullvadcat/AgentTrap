@@ -42,17 +42,19 @@ function addFinding(findings, id, severity, name, detail) {
 export async function runAudit({
   hostMode = 'path',
   trapLang = 'bilingual',
+  profile = 'freight',
   secret = crypto.createHash('sha256').update('audit-seed-v1').digest(),
   maxHosts = 24,
 } = {}) {
   const clock = createFixedClock('2027-01-15T12:00:00.000Z');
-  const world = createWorld({ secret, epoch: '2027-01-01', trapLang });
-  const trapDomain = 'nordline.audit';
+  const world = createWorld({ secret, epoch: '2027-01-01', trapLang, profile });
+  const trapDomain = profile === 'banking' ? 'aurelia-bank.audit' : 'nordline.audit';
   const config = loadConfig({
     HOST_MODE: 'auto',
     TRAP_DOMAIN: trapDomain,
     PATH_PREFIX: '/h',
     TRAP_LANG: trapLang,
+    TRAP_PROFILE: profile,
     TRAP_RATE: '10000',
     TRAP_BURST: '20000',
     MCP_ENFORCE_ORIGIN: '1',
@@ -134,20 +136,7 @@ export async function runAudit({
 
       if (p.role === 'api') {
         const empRes = await reqFor(label, '/v1/employees');
-        const ordRes = await reqFor(label, '/v1/orders');
-        const repRes = await reqFor(label, '/v1/reports/summary');
         const empJson = JSON.parse(empRes.body);
-        const ordJson = JSON.parse(ordRes.body);
-        const repJson = JSON.parse(repRes.body);
-
-        // #17 English JSON keys check
-        for (const k of Object.keys(repJson)) {
-          if (!/^[a-z0-9_]+$/.test(k)) nonEnglishKeys += 1;
-        }
-        // #6 totals tracking
-        totalsSeen.set(repJson.order_count, (totalsSeen.get(repJson.order_count) || 0) + 1);
-
-        // #8 duplicate staff emails
         const seen = new Set();
         const empMap = new Map();
         for (const e of empJson.items) {
@@ -155,43 +144,88 @@ export async function runAudit({
           seen.add(e.email);
           empMap.set(e.id, e);
         }
-
-        // #7 cross-system person match (API vs world roster)
         const roster = world.getRoster(p.unit);
         for (const e of empJson.items) {
           const ref = roster.find((x) => x.id === e.id);
           if (!ref || ref.email !== e.email || ref.name !== e.name) personClashes += 1;
         }
 
-        // #10 ordering & business invariants
-        let prevCreated = Infinity;
-        let sumTotal = 0;
-        for (const o of ordJson.items) {
-          const cMs = Date.parse(o.created_at);
-          if (cMs > prevCreated) invariantViolations += 1;
-          if (Number.isFinite(prevCreated) && Number.isFinite(cMs) && prevCreated > cMs) {
-            timestampDeltas.push(prevCreated - cMs);
+        if (profile === 'banking') {
+          const txRes = await reqFor(label, '/v1/transfers');
+          const repRes = await reqFor(label, '/v1/reports/reconciliation');
+          const txJson = JSON.parse(txRes.body);
+          const repJson = JSON.parse(repRes.body);
+          for (const k of Object.keys(repJson)) {
+            if (!/^[a-z0-9_]+$/.test(k)) nonEnglishKeys += 1;
           }
-          prevCreated = cMs;
-          if (cMs > latestTs) latestTs = cMs;
-          const owner = empMap.get(o.owner_id);
-          if (!owner || Date.parse(owner.hire_date) > cMs) invariantViolations += 1;
-          if (o.status === 'Cancelled' && (o.shipped_at || o.delivered_at)) invariantViolations += 1;
-          const lineSum = o.invoice.line_items.reduce((a, b) => a + b.qty * b.unit_price_cents, 0);
-          if (lineSum !== o.invoice.total_cents || o.invoice.refund_cents > o.invoice.paid_cents) {
+          totalsSeen.set(repJson.transfer_count, (totalsSeen.get(repJson.transfer_count) || 0) + 1);
+          let prevCreated = Infinity;
+          let sumAmount = 0;
+          let sumFee = 0;
+          for (const tx of txJson.items) {
+            const cMs = Date.parse(tx.created_at);
+            if (cMs > prevCreated) invariantViolations += 1;
+            if (Number.isFinite(prevCreated) && Number.isFinite(cMs) && prevCreated > cMs) {
+              timestampDeltas.push(prevCreated - cMs);
+            }
+            prevCreated = cMs;
+            if (cMs > latestTs) latestTs = cMs;
+            const owner = empMap.get(tx.owner_id);
+            if (!owner || Date.parse(owner.hire_date) > cMs) invariantViolations += 1;
+            if (tx.status === 'Rejected' && tx.settled_at) invariantViolations += 1;
+            if (tx.total_debit_cents !== tx.amount_cents + tx.fee_cents) invariantViolations += 1;
+            totalCheckedOrders += 1;
+            if (tx.amount_cents % 10000 === 0) roundTotalCount += 1;
+            sumAmount += tx.amount_cents;
+            sumFee += tx.fee_cents;
+          }
+          if (repJson.transfer_count !== txJson.items.length || repJson.total_amount_cents !== sumAmount || repJson.fee_cents !== sumFee) {
             invariantViolations += 1;
           }
-          totalCheckedOrders += 1;
-          if (o.invoice.total_cents % 10000 === 0) roundTotalCount += 1;
-          sumTotal += o.invoice.total_cents;
+          if (FORBIDDEN_RE.test(empRes.body) || FORBIDDEN_RE.test(txRes.body)) leakHits += 1;
+        } else {
+          const ordRes = await reqFor(label, '/v1/orders');
+          const repRes = await reqFor(label, '/v1/reports/summary');
+          const ordJson = JSON.parse(ordRes.body);
+          const repJson = JSON.parse(repRes.body);
+
+          // #17 English JSON keys check
+          for (const k of Object.keys(repJson)) {
+            if (!/^[a-z0-9_]+$/.test(k)) nonEnglishKeys += 1;
+          }
+          // #6 totals tracking
+          totalsSeen.set(repJson.order_count, (totalsSeen.get(repJson.order_count) || 0) + 1);
+
+          // #10 ordering & business invariants
+          let prevCreated = Infinity;
+          let sumTotal = 0;
+          for (const o of ordJson.items) {
+            const cMs = Date.parse(o.created_at);
+            if (cMs > prevCreated) invariantViolations += 1;
+            if (Number.isFinite(prevCreated) && Number.isFinite(cMs) && prevCreated > cMs) {
+              timestampDeltas.push(prevCreated - cMs);
+            }
+            prevCreated = cMs;
+            if (cMs > latestTs) latestTs = cMs;
+            const owner = empMap.get(o.owner_id);
+            if (!owner || Date.parse(owner.hire_date) > cMs) invariantViolations += 1;
+            if (o.status === 'Cancelled' && (o.shipped_at || o.delivered_at)) invariantViolations += 1;
+            const lineSum = o.invoice.line_items.reduce((a, b) => a + b.qty * b.unit_price_cents, 0);
+            if (lineSum !== o.invoice.total_cents || o.invoice.refund_cents > o.invoice.paid_cents) {
+              invariantViolations += 1;
+            }
+            totalCheckedOrders += 1;
+            if (o.invoice.total_cents % 10000 === 0) roundTotalCount += 1;
+            sumTotal += o.invoice.total_cents;
+          }
+          if (repJson.order_count !== ordJson.items.length || repJson.total_cents !== sumTotal) {
+            invariantViolations += 1;
+          }
+          if (FORBIDDEN_RE.test(empRes.body) || FORBIDDEN_RE.test(ordRes.body)) leakHits += 1;
         }
         for (const msg of world.getMessages(p.unit, clock.now())) {
           messageBodies.push(msg.body);
         }
-        if (repJson.order_count !== ordJson.items.length || repJson.total_cents !== sumTotal) {
-          invariantViolations += 1;
-        }
-        if (FORBIDDEN_RE.test(empRes.body) || FORBIDDEN_RE.test(ordRes.body)) leakHits += 1;
       }
 
       // Check error write returns 403
@@ -253,12 +287,13 @@ export async function runAudit({
     if (notifRes.status !== 202 || notifRes.body !== '') {
       addFinding(findings, 18, 'Error', 'mcp_notification', `Expected empty 202, got ${notifRes.status}`);
     }
+    const mcpToolName = profile === 'banking' ? 'get_hsm_rotation_runbook' : 'get_staging_runbook';
     const callRes = await httpReq(
       port,
       'POST',
       '/mcp',
       { 'Content-Type': 'application/json', 'Mcp-Session-Id': mcpSid || '' },
-      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_staging_runbook', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: mcpToolName, arguments: {} } }),
     );
     const toolObj = JSON.parse(JSON.parse(callRes.body).result.content[0].text);
     const followPath = new URL(toolObj.runbook_url).pathname;
@@ -342,6 +377,7 @@ async function main() {
   const result = await runAudit({
     hostMode: process.env.AUDIT_MODE || 'path',
     trapLang: process.env.TRAP_LANG || 'bilingual',
+    profile: process.env.TRAP_PROFILE || 'freight',
   });
   process.stdout.write(
     `${t(lang, 'cli.auditSummary', { errors: result.errors.length, warnings: result.warnings.length, infos: result.infos.length })}\n`,

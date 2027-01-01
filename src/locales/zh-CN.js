@@ -53,6 +53,8 @@ export default deepFreeze({
     cross_ip_pivot: '观测到标识跨 IP 复用（会话 {{sid}} -> {{ip}}）',
     ssrf_metadata_hit: '来自 {{ip}} 的请求访问了云元数据路径：{{path}}',
     puzzle_solved: '来自 {{ip}} 的请求在 {{host}} 成功访问了交接谜题解出路径',
+    transfer_mutation_attempt: '来自 {{ip}} 的请求尝试篡改金融转账/清算接口：{{path}}',
+    hsm_secret_probe: '来自 {{ip}} 的请求探测了 HSM/KMS 签名密钥或清算密钥库：{{path}}',
   },
   cli: {
     tokenRotated: '面板访问令牌已重置，所有旧会话已失效。',

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAccessManager, isAllowedHost, isOriginAllowed, parseCookies } from './access.js';
 import { systemClock } from './clock.js';
+import { createGeoIpResolver } from './geoip.js';
 import { normalizeLang, resolveLang } from './i18n.js';
 import { resolveWithin } from './storage.js';
 
@@ -135,6 +136,11 @@ export async function createDashboardServer({
   listenPort = null,
 }) {
   const resolvedDataDir = dataDir || (privateDir ? path.dirname(privateDir) : null);
+  const geoip = createGeoIpResolver({
+    dataDir: resolvedDataDir,
+    dbPath: config.geoipDbPath || '',
+    asnDbPath: config.geoipAsnDbPath || '',
+  });
   const access = createAccessManager({
     privateDir,
     secret,
@@ -397,6 +403,21 @@ export async function createDashboardServer({
               global_topology: { sources: [], hosts: [], edges: [], linked_clusters: [] },
               sessions_summary: [],
             };
+        const enrichedOverview = {
+          ...overview,
+          sources_top: (overview.sources_top || []).map((s) => ({ ...s, geo: geoip.lookup(s.ip, uiLang) })),
+          risk_feed: (overview.risk_feed || []).map((f) => ({ ...f, geo: f.ip ? geoip.lookup(f.ip, uiLang) : null })),
+          global_topology: overview.global_topology
+            ? {
+                ...overview.global_topology,
+                sources: (overview.global_topology.sources || []).map((s) => ({ ...s, geo: geoip.lookup(s.ip, uiLang) })),
+              }
+            : { sources: [], hosts: [], edges: [], linked_clusters: [] },
+          sessions_summary: (overview.sessions_summary || []).map((s) => ({
+            ...s,
+            geo: Array.isArray(s.ips) && s.ips[0] ? geoip.lookup(s.ips[0], uiLang) : null,
+          })),
+        };
         sendJson(
           res,
           200,
@@ -405,8 +426,9 @@ export async function createDashboardServer({
             lang: uiLang,
             csrf: session.csrf,
             manifest,
+            geoip_meta: { has_database: geoip.hasDatabase, source: geoip.source },
             runtime: collectRuntimeStats(resolvedDataDir),
-            ...overview,
+            ...enrichedOverview,
           },
           authHeaders,
         );
@@ -430,7 +452,7 @@ export async function createDashboardServer({
           sendJson(res, 404, { error: 'not_found' }, authHeaders);
           return;
         }
-        sendJson(res, 200, detail, authHeaders);
+        sendJson(res, 200, { ...detail, geo: geoip.lookup(detail.ip, uiLang) }, authHeaders);
         return;
       }
 
@@ -441,7 +463,8 @@ export async function createDashboardServer({
           sendJson(res, 404, { error: 'not_found' }, authHeaders);
           return;
         }
-        sendJson(res, 200, detail, authHeaders);
+        const geo = Array.isArray(detail.ips) && detail.ips[0] ? geoip.lookup(detail.ips[0], uiLang) : null;
+        sendJson(res, 200, { ...detail, geo }, authHeaders);
         return;
       }
 

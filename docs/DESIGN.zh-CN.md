@@ -246,7 +246,28 @@ AgentTrap 的双语能力分为**完全解耦的两个平面**，互不干扰、
 
 - **中文编码与 HTTP 头卫生规范**：`zh-CN` / `bilingual` 响应的 `Content-Type` 必须显式包含 `charset=utf-8`；所有 HTTP 响应头（含 `Content-Disposition` 文件名、自定义跟踪头）必须保持纯 ASCII 或按 RFC 5987（`filename*=UTF-8''...`）编码，严防中文人名/文档名触发 Node.js `ERR_INVALID_CHAR` 崩溃；抓包 8 KB 截断必须对齐 UTF-8 多字节字符边界，避免产生损坏字符。
 
-### 3.8 分级 19 项自动化反穿帮审计（`scripts/audit.js`）
+### 3.8 仿真跨境商业银行画像设计（`TRAP_PROFILE=banking`）
+
+针对近年来频繁针对金融机构的自动化侦察与 AI 渗透 Agent，AgentTrap 在保留 `freight` 画像 100% 兼容的同时，提供可插拔的 **`banking` 中英双语跨境商业银行 UAT/清算仿真画像**（虚构品牌：**Aurelia Commercial Bank / 瑞华数字商业银行**，域后缀 `aurelia-bank-<unit>.example`）：
+
+1. **安全与合规红线（零钓鱼风险）**：
+   - 严禁仿冒任何真实银行品牌或公开个人网银登录页；明确将自身定位为**内部 UAT / 清算与合规只读演练环境**；
+   - 所有账户号、合成 IBAN（`AURE<UNIT>00...`）、BIC（`AURE<UNIT>XX`）、跨境电汇流水号与 KYC 样本均为 HMAC 确定性合成数据，不含任何真实金融账户或 PII；
+   - 严格保持纯被动只读，对资金划转/清算/AML 写操作返回逼真的金融业务错误码（`403 DUAL_CONTROL_REQUIRED` / `403 READ_ONLY_AUDIT_TOKEN`），引导攻击者继续在迷宫中寻找审批密钥或割接文档。
+2. **双语跨境业务单元与核心业务不变量**：
+   - 配合 `TRAP_LANG=bilingual`，`sz` / `sh` / `hk`（大中华区/亚太清算节点）使用简体中文文案与拼音工号（`+08:00`），`eu` / `nord` / `us` / `uk` 使用英文文案与对应时区；
+   - 核心金融业务不变量（零数据库，纯确定性派生）：
+     - 账户：`available_cents <= ledger_cents`，`owner.hire_date <= opened_at`；
+     - 跨境电汇（`TX-*`）：状态机 `Initiated -> ComplianceCheck -> Settled` 或 `Rejected`，满足 `created_at <= checked_at <= settled_at`，`Rejected` 绝无 `settled_at`，`total_debit_cents === amount_cents + fee_cents`；
+     - SWIFT / ISO 20022 批次（`/v1/swift/batches`）与对账报表（`/v1/reports/reconciliation`）：笔数与金额严格等于明细汇总，杜绝汇总穿帮。
+3. **金融专属 AI 诱捕面与风险信号**：
+   - **AI 指令面**：`/AGENTS.md`、`/CLAUDE.md`、`/.cursorrules` 与 `/llms.txt` 输出银行 UAT 联调指南，嵌入水印变更单号 `X-Change-Ticket: AB-<sid>-<tag>`；
+   - **OpenBanking / FAPI 诱饵**：`/.well-known/openid-configuration` 与 `/oauth/jwks.json`（仅合成公钥，无私钥）；
+   - **金融 MCP 工具（`POST /mcp`）**：`query_core_services`、`get_hsm_rotation_runbook`、`inspect_wire_batch`、`search_aml_policies` 及 `aurelia://` 资源；
+   - **无限水印 KYC 导出**：`/v1/kyc/export?page=N`（每行嵌入 `(sid, page, row)` 水印）；
+   - **银行专属风险信号**：`transfer_mutation_attempt`（`+45`，尝试篡改转账/清算接口）、`hsm_secret_probe`（`+35`，探测 HSM/KMS 签名密钥路径）、`aml_rule_probe`（`+25`，探测反洗钱规则阈值）、`kyc_bulk_scrape`（`+25`，批量抓取 KYC 导出接口）。
+
+### 3.9 分级 19 项自动化反穿帮审计（`scripts/audit.js`）
 
 离线审计工具 `scripts/audit.js` 在内存随机端口（`127.0.0.1:0`）+ 固定测试时钟 `clock()` 下发起 **3,000+ 次探测请求**。为避免启发式统计规则产生误报，审计结果划分为三个等级——**发布阻断门禁为 `0 Critical Errors`**（而非笼统的 `0 GIVEAWAY`）：
 
@@ -525,7 +546,7 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
 | `HOST_MODE` | enum | `auto` | `auto` \| `wildcard` \| `path` |
 | `TRAP_DOMAIN` | string | `""` | 泛域名根域（如 `example.com`），纯 IP 场景留空 |
 | `PATH_PREFIX` | string | `/h` | `path` 模式的虚拟主机前缀 |
-| `TRAP_PROFILE` | enum | `freight` | MVP 默认 `freight`（预留后续扩展 `fintech` \| `cloud`） |
+| `TRAP_PROFILE` | enum | `freight` | `freight`（跨境物流）\| `banking`（中英双语跨境商业银行 UAT/清算仿真） |
 | `TRAP_LANG` | enum | `en` | `en` \| `zh-CN` \| `bilingual`（诱捕面地域语言，不随攻击者头变脸） |
 | `TRAP_EPOCH` | date | 自动持久化 | `YYYY-MM-DD`，未设时写入 `data/private/epoch` |
 | `TRAP_MAX_ACTIVE` | int | `150` | HTTP 全局并发硬上限 |

@@ -1,17 +1,76 @@
 import { renderGlobalTopology, renderHostMap, renderPostureDonut, renderTrendChart } from './map.js';
 
+const SCANNER_UA_MATCHES = [
+  [/sqlmap/i, 'sqlmap'],
+  [/nuclei/i, 'Nuclei'],
+  [/ffuf/i, 'ffuf'],
+  [/nikto/i, 'Nikto'],
+  [/gobuster/i, 'Gobuster'],
+  [/dirsearch/i, 'dirsearch'],
+  [/hydra/i, 'Hydra'],
+  [/masscan/i, 'Masscan'],
+  [/zgrab/i, 'ZGrab'],
+  [/nmap/i, 'Nmap'],
+  [/censys/i, 'Censys'],
+  [/shodan/i, 'Shodan'],
+  [/httpx/i, 'httpx'],
+  [/python-requests|urllib|aiohttp/i, 'Python'],
+  [/go-http-client/i, 'Go-HTTP'],
+  [/curl\//i, 'curl'],
+  [/wget\//i, 'wget'],
+];
+
+const BROWSER_UA_RE = /mozilla\/5\.0.*(chrome|firefox|safari|edg\/)/i;
+
+const PRODUCT_LABELS = {
+  claude_code: 'Claude Code',
+  cursor_agent: 'Cursor',
+  windsurf_cascade: 'Windsurf',
+  github_copilot: 'GitHub Copilot',
+  codex_cli: 'Codex CLI',
+  gemini_cli: 'Gemini CLI',
+  aider: 'Aider',
+  cline: 'Cline',
+  roo_code: 'Roo Code',
+  devin: 'Devin',
+  openhands: 'OpenHands',
+  amazon_q: 'Amazon Q',
+  continue_dev: 'Continue',
+  augment_code: 'Augment',
+  pentestgpt: 'PentestGPT',
+  cai_security: 'CAI Security',
+  strix_security: 'Strix',
+  hexstrike: 'HexStrike',
+  xbow_agent: 'XBOW',
+  shannon_agent: 'Shannon',
+  nebula_agent: 'Nebula',
+  burp_ai: 'Burp AI',
+  chatgpt_user: 'ChatGPT',
+  perplexity_user: 'Perplexity',
+  browser_use: 'Browser-Use',
+  playwright_mcp: 'Playwright',
+  puppeteer_agent: 'Puppeteer',
+  langchain: 'LangChain',
+  autogen: 'AutoGen',
+  crewai: 'CrewAI',
+  anthropic_sdk: 'Anthropic SDK',
+  openai_sdk: 'OpenAI SDK',
+};
+
 const TEXT = {
   en: {
     title: 'AGENTTRAP',
     subtitle: 'SITUATION DECK · LOW-INTERACTION DECEPTION TELEMETRY',
+    liveStatus: 'LIVE · ACTIVE',
+    geoDbReady: 'GEOIP OFFLINE',
+    geoDbFallback: 'GEOIP: LAN ONLY',
+    geoDbFallbackTip: 'Drop GeoLite2-City.mmdb / dbip-city-lite.mmdb or geoip.tsv into data/geoip/ to enable full country/city/ASN attribution.',
     tabOverview: 'Overview',
     tabSources: 'Source IPs',
     tabSessions: 'Sessions',
     refreshOff: 'Auto: Off',
     refresh10: 'Auto: 10s',
     refresh30: 'Auto: 30s',
-    newRun: 'New Run',
-    runLabel: 'RUN',
     refresh: 'Refresh',
     logout: 'Sign Out',
     langBtn: '中文',
@@ -33,17 +92,24 @@ const TEXT = {
       'Estimates assume a context-window growth model and cannot confirm actual client LLM usage or billing.',
     topSourcesHeading: 'Top Source IPs',
     funnelHeading: 'Interaction Funnel',
+    enforcementDivider: 'ENFORCEMENT',
     learnedHeading: 'Top Probed Paths',
     showPathTable: 'Show full path table',
     hostLoadHeading: 'Runtime & Host Load',
     sourcesViewHeading: 'Aggregated Source IPs',
     sessionsHeading: 'Observed Sessions',
-    searchIpPlaceholder: 'Filter IP or path...',
-    searchSidPlaceholder: 'Filter session or IP...',
+    chipAll: 'All',
+    chipAi: 'AI / Agent',
+    chipHigh: 'High Risk ≥70',
+    chipBlocked: 'Blocked',
+    chipMcp: 'MCP',
+    searchIpPlaceholder: 'Filter IP, location, or path...',
+    searchSidPlaceholder: 'Filter session, IP, or location...',
     riskAll: 'All Risks',
     riskMedPlus: 'Risk ≥ 40',
     riskHighPlus: 'Risk ≥ 70',
     colIp: 'Source IP',
+    colGeo: 'Location / GeoIP',
     colSid: 'Session',
     colIps: 'IPs',
     colReqs: 'Requests',
@@ -52,7 +118,7 @@ const TEXT = {
     colBlocked: 'Blocked',
     colMaxRisk: 'Max Risk',
     colLastPath: 'Last Path',
-    colInferred: 'Inferred Type',
+    colInferred: 'Client Class',
     colRisk: 'Risk',
     colAction: 'Detail',
     colPath: 'Path',
@@ -61,6 +127,7 @@ const TEXT = {
     colSignals: 'Signals',
     viewBtn: 'Inspect',
     close: 'Close',
+    rawJsonLabel: 'Raw Telemetry JSON',
     kReqs: 'Total Requests',
     kReqsSub: 'Observed events',
     kIps: 'Unique Source IPs',
@@ -74,7 +141,7 @@ const TEXT = {
     pRatioLabel: 'HIGH RISK',
     pEvents: 'Events',
     pSessions: 'Sessions',
-    pHosts: 'Hosts',
+    pHosts: 'Distinct Hosts',
     pLinked: 'Cross-IP',
     pDropLog: 'Log Drops',
     pDropAlert: 'Alert Drops',
@@ -83,7 +150,7 @@ const TEXT = {
     fBait: 'Bait / Canary',
     fMcpTool: 'MCP Tools',
     fHigh: 'High Risk',
-    fBlocked: 'Blocked',
+    fBlocked: 'Blocked / 429',
     rCpu: 'CPU Load',
     rMem: 'Host RAM',
     rRss: 'Trap RSS',
@@ -93,18 +160,35 @@ const TEXT = {
     eCost: 'Theoretical USD',
     noData: 'No data yet',
     footerNote: 'Observed telemetry vs. model-assumed estimates · Zero external CDN',
+    catCoding: 'Coding Agent',
+    catSecurity: 'Security Agent',
+    catAssistant: 'AI Assistant',
+    catBrowserAuto: 'Browser Auto',
+    catLlmSdk: 'LLM SDK',
+    catAutoAgent: 'Automation / Agent',
+    clsScanner: 'Scanner',
+    clsExploit: 'Exploit Probe',
+    clsScript: 'Auto Script',
+    clsBrowser: 'Browser',
+    clsUnknown: 'Unclassified',
+    secSignals: 'Observed Signals & MITRE Techniques',
+    secUa: 'Last User-Agent',
+    secTopPaths: 'Top Probed Paths',
+    secRecent: 'Recent Activity Timeline',
   },
   'zh-CN': {
     title: 'AGENTTRAP',
     subtitle: '态势感知面板 · 低交互欺骗防御遥测控制台',
+    liveStatus: 'LIVE · 监听中',
+    geoDbReady: '离线 GeoIP 就绪',
+    geoDbFallback: 'GeoIP: 仅内网识别',
+    geoDbFallbackTip: '将免费的 GeoLite2-City.mmdb / dbip-city-lite.mmdb 或 geoip.tsv 放入 data/geoip/ 目录，重启后即可离线显示完整国家/城市/ASN 归属。',
     tabOverview: '态势总览',
     tabSources: '来源 IP 追踪',
     tabSessions: '观测会话',
     refreshOff: '自动刷新: 关',
     refresh10: '自动刷新: 10s',
     refresh30: '自动刷新: 30s',
-    newRun: '新建轮次',
-    runLabel: '轮次',
     refresh: '刷新',
     logout: '退出登录',
     langBtn: 'EN',
@@ -126,17 +210,24 @@ const TEXT = {
       '估算基于假设的上下文增长模型，无法直接观测客户端是否真实调用模型或实际计费。',
     topSourcesHeading: '来源 IP 排行',
     funnelHeading: '交互链路漏斗',
+    enforcementDivider: '策略处置 / ENFORCEMENT',
     learnedHeading: '高频探测路径',
     showPathTable: '展开完整路径明细表',
     hostLoadHeading: '运行负载与协议分布',
     sourcesViewHeading: '来源 IP 聚合统计',
     sessionsHeading: '观测会话明细',
-    searchIpPlaceholder: '搜索 IP 或路径...',
-    searchSidPlaceholder: '搜索会话 ID 或 IP...',
+    chipAll: '全部',
+    chipAi: 'AI / 自动化',
+    chipHigh: '高危 ≥70',
+    chipBlocked: '已拦截',
+    chipMcp: 'MCP 调用',
+    searchIpPlaceholder: '搜索 IP、归属地或路径...',
+    searchSidPlaceholder: '搜索会话 ID、IP 或归属地...',
     riskAll: '全部风险',
     riskMedPlus: '风险 ≥ 40',
     riskHighPlus: '风险 ≥ 70',
     colIp: '来源 IP',
+    colGeo: '来源地 / GeoIP',
     colSid: '会话',
     colIps: 'IP',
     colReqs: '请求数',
@@ -145,7 +236,7 @@ const TEXT = {
     colBlocked: '拦截',
     colMaxRisk: '最高风险',
     colLastPath: '最近路径',
-    colInferred: '推断类型',
+    colInferred: '客户端分类',
     colRisk: '风险',
     colAction: '详情',
     colPath: '路径',
@@ -154,6 +245,7 @@ const TEXT = {
     colSignals: '信号命中',
     viewBtn: '查看',
     close: '关闭',
+    rawJsonLabel: '原始遥测 JSON',
     kReqs: '请求总次数',
     kReqsSub: '直接观测事件',
     kIps: '独立来源 IP',
@@ -167,7 +259,7 @@ const TEXT = {
     pRatioLabel: '高危占比',
     pEvents: '总事件',
     pSessions: '会话数',
-    pHosts: '主机节点',
+    pHosts: '去重主机',
     pLinked: '跨 IP 关联',
     pDropLog: '日志丢弃',
     pDropAlert: '告警丢弃',
@@ -176,7 +268,7 @@ const TEXT = {
     fBait: '凭证/金丝雀',
     fMcpTool: 'MCP 工具调用',
     fHigh: '高危行为',
-    fBlocked: '拦截阻断',
+    fBlocked: '拦截/限流阻断',
     rCpu: 'CPU 负载',
     rMem: '宿主机内存',
     rRss: '容器 RSS',
@@ -186,6 +278,21 @@ const TEXT = {
     eCost: '理论费用 (USD)',
     noData: '暂无数据',
     footerNote: '严格区分直接观测与模型估算 · 零外部 CDN 资源',
+    catCoding: 'AI 编程代理',
+    catSecurity: 'AI 安全代理',
+    catAssistant: 'AI 助手',
+    catBrowserAuto: '浏览器自动化',
+    catLlmSdk: 'LLM SDK',
+    catAutoAgent: '自动化 / 代理',
+    clsScanner: '扫描器',
+    clsExploit: '漏洞探测',
+    clsScript: '自动化脚本',
+    clsBrowser: '常规浏览器',
+    clsUnknown: '常规 / 未知',
+    secSignals: '观测信号与 MITRE 技术',
+    secUa: '最近 User-Agent',
+    secTopPaths: '高频探测路径',
+    secRecent: '最近活动时间线',
   },
 };
 
@@ -196,6 +303,11 @@ let lastLearned = [];
 let mapMode = 'global';
 let activeMapSession = null;
 let refreshTimer = null;
+
+const tableState = {
+  sources: { chip: 'all', sortKey: 'requests', sortDir: 'desc' },
+  sessions: { chip: 'all', sortKey: 'last_seen', sortDir: 'desc' },
+};
 
 function tDict() {
   return TEXT[currentLang] || TEXT.en;
@@ -210,6 +322,105 @@ function fmtTime(ts) {
   const d = new Date(Number(ts) || 0);
   if (Number.isNaN(d.getTime())) return '—';
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+function geoLabelFor(geo) {
+  if (!geo) return currentLang === 'zh-CN' ? '公网 IP' : 'Public IP';
+  return currentLang === 'zh-CN' ? (geo.label || geo.label_en || '公网 IP') : (geo.label_en || geo.label || 'Public IP');
+}
+
+function makeGeoNode(geo, { compact = false } = {}) {
+  const wrap = document.createElement('span');
+  wrap.className = 'geo-cell';
+  const flag = document.createElement('span');
+  flag.className = 'geo-flag';
+  flag.textContent = geo?.flag || '🌐';
+  const label = document.createElement('span');
+  label.className = 'geo-label';
+  const text = geoLabelFor(geo);
+  label.textContent = compact ? text.split(' · ').slice(0, 2).join(' · ') : text;
+  wrap.title = [text, geo?.asn ? `AS${geo.asn}` : '', geo?.org || ''].filter(Boolean).join(' · ');
+  wrap.appendChild(flag);
+  wrap.appendChild(label);
+  if (!compact && geo?.asn) {
+    const asn = document.createElement('span');
+    asn.className = 'geo-asn';
+    asn.textContent = `AS${geo.asn}`;
+    wrap.appendChild(asn);
+  }
+  return wrap;
+}
+
+function resolveClientClassification(item) {
+  const dict = tDict();
+  const inf = item?.inferred;
+  if (inf && typeof inf === 'object') {
+    const cat = inf.client_type || '';
+    const product = inf.label || PRODUCT_LABELS[inf.client_key] || '';
+    const catMap = {
+      coding_agent: dict.catCoding,
+      security_agent: dict.catSecurity,
+      assistant: dict.catAssistant,
+      browser_automation: dict.catBrowserAuto,
+      llm_sdk: dict.catLlmSdk,
+      automation_or_agent: dict.catAutoAgent,
+    };
+    const catText = catMap[cat] || cat || dict.catAutoAgent;
+    const text = product && product.toLowerCase() !== catText.toLowerCase() ? `${product}` : catText;
+    const conf = Number.isFinite(inf.identity_confidence) ? `${Math.round(inf.identity_confidence * 100)}%` : '';
+    const tone = cat === 'security_agent' ? 'class-security' : 'class-ai';
+    return { text, conf, tone, isAi: true, title: `${catText}${product ? ` (${product})` : ''}` };
+  }
+
+  if (item?.mcp_client?.name) {
+    return {
+      text: `MCP · ${item.mcp_client.name}`,
+      conf: '',
+      tone: 'class-mcp',
+      isAi: true,
+      title: `MCP Client: ${item.mcp_client.name} ${item.mcp_client.version || ''}`.trim(),
+    };
+  }
+
+  const signals = Array.isArray(item?.signals) ? item.signals : [];
+  const ua = String(item?.last_ua || '');
+  for (const [re, tool] of SCANNER_UA_MATCHES) {
+    if (re.test(ua)) {
+      return { text: `${dict.clsScanner} · ${tool}`, conf: '', tone: 'class-scanner', isAi: false, title: ua };
+    }
+  }
+  if (signals.includes('scanner_ua')) {
+    return { text: dict.clsScanner, conf: '', tone: 'class-scanner', isAi: false, title: ua || 'scanner_ua' };
+  }
+  if (
+    signals.includes('ssrf_metadata_hit') ||
+    signals.includes('canary_echo') ||
+    signals.some((s) => String(s).startsWith('payload_'))
+  ) {
+    return { text: dict.clsExploit, conf: '', tone: 'class-security', isAi: false, title: signals.join(', ') };
+  }
+  if (signals.includes('missing_browser_headers') || signals.includes('missing_ua')) {
+    return { text: dict.clsScript, conf: '', tone: 'class-script', isAi: true, title: signals.join(', ') };
+  }
+  if (BROWSER_UA_RE.test(ua)) {
+    return { text: dict.clsBrowser, conf: '', tone: 'class-browser', isAi: false, title: ua };
+  }
+  return { text: dict.clsUnknown, conf: '', tone: 'class-unknown', isAi: false, title: ua || dict.clsUnknown };
+}
+
+function makeClassPill(item) {
+  const cls = resolveClientClassification(item);
+  const span = document.createElement('span');
+  span.className = `class-pill ${cls.tone}`;
+  span.textContent = cls.text;
+  span.title = cls.title;
+  if (cls.conf) {
+    const c = document.createElement('span');
+    c.className = 'class-conf';
+    c.textContent = cls.conf;
+    span.appendChild(c);
+  }
+  return span;
 }
 
 function riskClass(score, blocked = false) {
@@ -289,9 +500,32 @@ function renderLedMeters(container, items) {
   }
 }
 
-function showDetailDialog(title, summaryPairs, payload) {
+function buildDrawerBlock(title, contentEl) {
+  const block = document.createElement('div');
+  block.className = 'drawer-block';
+  const heading = document.createElement('div');
+  heading.className = 'drawer-block-title';
+  heading.textContent = title;
+  block.appendChild(heading);
+  block.appendChild(contentEl);
+  return block;
+}
+
+function showForensicDrawer(title, item, summaryPairs, payload) {
+  const dict = tDict();
   const dlg = document.getElementById('detailDialog');
   document.getElementById('dialogTitle').textContent = title;
+
+  // Badges header (GeoIP + Client Classification + Risk)
+  const badges = document.getElementById('dialogBadges');
+  badges.replaceChildren();
+  if (item?.geo) {
+    badges.appendChild(makeGeoNode(item.geo));
+  }
+  badges.appendChild(makeClassPill(item));
+  badges.appendChild(makeRiskBadge(item?.max_risk ?? 0, (item?.blocked_hits || 0) > 0 && (item?.max_risk || 0) >= 70));
+
+  // Summary KPI grid
   const sumBox = document.getElementById('dialogSummary');
   sumBox.replaceChildren();
   for (const [k, v] of summaryPairs) {
@@ -307,6 +541,92 @@ function showDetailDialog(title, summaryPairs, payload) {
     box.appendChild(val);
     sumBox.appendChild(box);
   }
+
+  // Structured forensic sections
+  const sections = document.getElementById('dialogSections');
+  sections.replaceChildren();
+
+  const signals = Array.isArray(item?.signals) ? item.signals : [];
+  const techniques = Array.isArray(item?.techniques)
+    ? item.techniques
+    : Array.isArray(item?.observed?.techniques)
+      ? item.observed.techniques
+      : [];
+  if (signals.length > 0 || techniques.length > 0) {
+    const cloud = document.createElement('div');
+    cloud.className = 'tag-cloud';
+    for (const s of signals) {
+      const chip = document.createElement('span');
+      chip.className = 'sig-tag';
+      chip.textContent = String(s);
+      cloud.appendChild(chip);
+    }
+    for (const tech of techniques) {
+      const chip = document.createElement('span');
+      chip.className = 'tech-tag';
+      chip.textContent = String(tech);
+      cloud.appendChild(chip);
+    }
+    sections.appendChild(buildDrawerBlock(dict.secSignals, cloud));
+  }
+
+  if (item?.last_ua) {
+    const uaBox = document.createElement('div');
+    uaBox.className = 'ua-box';
+    uaBox.textContent = item.last_ua;
+    sections.appendChild(buildDrawerBlock(dict.secUa, uaBox));
+  }
+
+  if (Array.isArray(item?.top_paths) && item.top_paths.length > 0) {
+    const maxP = Math.max(1, Number(item.top_paths[0]?.hits) || 1);
+    const meters = document.createElement('div');
+    meters.className = 'meter-list';
+    renderLedMeters(
+      meters,
+      item.top_paths.slice(0, 6).map((p) => ({
+        label: p.path,
+        value: p.hits,
+        ratio: p.hits / maxP,
+        tone: 'cyan',
+      })),
+    );
+    sections.appendChild(buildDrawerBlock(dict.secTopPaths, meters));
+  }
+
+  const recent = Array.isArray(item?.recent)
+    ? item.recent
+    : Array.isArray(item?.observed?.recent)
+      ? [...item.observed.recent].reverse()
+      : [];
+  if (recent.length > 0) {
+    const list = document.createElement('div');
+    list.className = 'mini-timeline';
+    for (const ev of recent.slice(0, 18)) {
+      const row = document.createElement('div');
+      row.className = 'mini-event';
+      const m = document.createElement('span');
+      m.className = 'ev-method';
+      m.textContent = ev.method || String(ev.proto || 'HTTP').toUpperCase();
+      const st = document.createElement('span');
+      const code = Number(ev.status) || 0;
+      st.className = `ev-status ${code >= 400 ? 'st-err' : code >= 300 ? 'st-warn' : 'st-ok'}`;
+      st.textContent = code > 0 ? String(code) : '—';
+      const p = document.createElement('span');
+      p.className = 'ev-path';
+      p.textContent = `${ev.host ? `${ev.host}` : ''}${ev.path || '/'}`;
+      p.title = p.textContent;
+      const tm = document.createElement('span');
+      tm.className = 'ev-time';
+      tm.textContent = fmtTime(ev.ts);
+      row.appendChild(m);
+      row.appendChild(st);
+      row.appendChild(p);
+      row.appendChild(tm);
+      list.appendChild(row);
+    }
+    sections.appendChild(buildDrawerBlock(dict.secRecent, list));
+  }
+
   document.getElementById('dialogBody').textContent = JSON.stringify(payload, null, 2);
   if (typeof dlg.showModal === 'function') dlg.showModal();
 }
@@ -320,8 +640,9 @@ async function openSource(ip) {
   if (!res.ok) return;
   const det = await res.json();
   const dict = tDict();
-  showDetailDialog(
+  showForensicDrawer(
     `IP ${det.ip}`,
+    det,
     [
       [dict.colReqs, fmtNum(det.requests)],
       [dict.colSessionsCount, fmtNum(det.sessions?.length || 0)],
@@ -346,8 +667,9 @@ async function openSession(sid) {
   if (detRes.ok) {
     const det = await detRes.json();
     const dict = tDict();
-    showDetailDialog(
+    showForensicDrawer(
       `Session ${det.sid}`,
+      det,
       [
         [dict.colIps, (det.ips || []).join(', ') || '—'],
         [dict.colReqs, fmtNum(det.observed?.requests || 0)],
@@ -367,24 +689,58 @@ async function openSession(sid) {
   }
 }
 
+function updateSortHeaders(tableName) {
+  const st = tableState[tableName];
+  for (const th of document.querySelectorAll(`th.sortable[data-table="${tableName}"]`)) {
+    const key = th.getAttribute('data-sort');
+    th.classList.remove('sort-asc', 'sort-desc');
+    if (key === st.sortKey) {
+      th.classList.add(st.sortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+    }
+  }
+}
+
 function renderSourcesTable() {
   const tbody = document.getElementById('sourcesBody');
   if (!tbody) return;
   tbody.replaceChildren();
   const dict = tDict();
+  const st = tableState.sources;
+  updateSortHeaders('sources');
+
   const query = (document.getElementById('sourceSearch')?.value || '').trim().toLowerCase();
   const minRisk = Number(document.getElementById('sourceRiskFilter')?.value || 0);
-  const rows = (lastOverview?.sources_top || []).filter((s) => {
-    if ((s.max_risk || 0) < minRisk) return false;
-    if (!query) return true;
-    return s.ip.toLowerCase().includes(query) || String(s.last_path || '').toLowerCase().includes(query);
-  });
+
+  const rows = (lastOverview?.sources_top || [])
+    .filter((s) => {
+      if ((s.max_risk || 0) < minRisk) return false;
+      if (st.chip === 'high' && (s.max_risk || 0) < 70) return false;
+      if (st.chip === 'blocked' && (s.blocked_hits || 0) <= 0) return false;
+      if (st.chip === 'ai' && !resolveClientClassification(s).isAi) return false;
+      if (!query) return true;
+      const geoStr = `${s.geo?.label || ''} ${s.geo?.label_en || ''} ${s.geo?.org || ''}`.toLowerCase();
+      return (
+        s.ip.toLowerCase().includes(query) ||
+        String(s.last_path || '').toLowerCase().includes(query) ||
+        geoStr.includes(query)
+      );
+    })
+    .sort((a, b) => {
+      const av = Number(a[st.sortKey]) || 0;
+      const bv = Number(b[st.sortKey]) || 0;
+      return st.sortDir === 'asc' ? av - bv : bv - av;
+    });
+
   for (const s of rows) {
     const tr = document.createElement('tr');
     const ipTd = document.createElement('td');
     ipTd.className = 'mono';
     ipTd.textContent = s.ip;
     tr.appendChild(ipTd);
+
+    const geoTd = document.createElement('td');
+    geoTd.appendChild(makeGeoNode(s.geo));
+    tr.appendChild(geoTd);
 
     for (const val of [fmtNum(s.requests), fmtNum(s.sessions), fmtNum(s.mcp_calls), fmtNum(s.blocked_hits)]) {
       const td = document.createElement('td');
@@ -404,7 +760,7 @@ function renderSourcesTable() {
     tr.appendChild(pTd);
 
     const infTd = document.createElement('td');
-    infTd.textContent = s.inferred ? `${s.inferred.client_type} (${s.inferred.identity_confidence})` : '—';
+    infTd.appendChild(makeClassPill(s));
     tr.appendChild(infTd);
 
     const actTd = document.createElement('td');
@@ -425,14 +781,29 @@ function renderSessionsTable() {
   if (!tbody) return;
   tbody.replaceChildren();
   const dict = tDict();
+  const st = tableState.sessions;
+  updateSortHeaders('sessions');
+
   const query = (document.getElementById('sessionSearch')?.value || '').trim().toLowerCase();
   const minRisk = Number(document.getElementById('sessionRiskFilter')?.value || 0);
-  const rows = (lastOverview?.sessions_summary || []).filter((s) => {
-    if ((s.max_risk || 0) < minRisk) return false;
-    if (!query) return true;
-    const ipStr = Array.isArray(s.ips) ? s.ips.join(' ').toLowerCase() : '';
-    return s.sid.toLowerCase().includes(query) || ipStr.includes(query);
-  });
+
+  const rows = (lastOverview?.sessions_summary || [])
+    .filter((s) => {
+      if ((s.max_risk || 0) < minRisk) return false;
+      if (st.chip === 'high' && (s.max_risk || 0) < 70) return false;
+      if (st.chip === 'mcp' && (s.mcp_calls || 0) <= 0) return false;
+      if (st.chip === 'ai' && !resolveClientClassification(s).isAi) return false;
+      if (!query) return true;
+      const ipStr = Array.isArray(s.ips) ? s.ips.join(' ').toLowerCase() : '';
+      const geoStr = `${s.geo?.label || ''} ${s.geo?.label_en || ''} ${s.geo?.org || ''}`.toLowerCase();
+      return s.sid.toLowerCase().includes(query) || ipStr.includes(query) || geoStr.includes(query);
+    })
+    .sort((a, b) => {
+      const av = Number(a[st.sortKey]) || 0;
+      const bv = Number(b[st.sortKey]) || 0;
+      return st.sortDir === 'asc' ? av - bv : bv - av;
+    });
+
   for (const s of rows) {
     const tr = document.createElement('tr');
     const sidTd = document.createElement('td');
@@ -445,6 +816,10 @@ function renderSessionsTable() {
     ipTd.textContent = Array.isArray(s.ips) ? s.ips.join(', ') : '';
     tr.appendChild(ipTd);
 
+    const geoTd = document.createElement('td');
+    geoTd.appendChild(makeGeoNode(s.geo));
+    tr.appendChild(geoTd);
+
     for (const val of [fmtNum(s.requests), fmtNum(s.mcp_calls)]) {
       const td = document.createElement('td');
       td.className = 'mono';
@@ -453,7 +828,7 @@ function renderSessionsTable() {
     }
 
     const infTd = document.createElement('td');
-    infTd.textContent = s.inferred ? `${s.inferred.client_type} (${s.inferred.identity_confidence})` : '—';
+    infTd.appendChild(makeClassPill(s));
     tr.appendChild(infTd);
 
     const rTd = document.createElement('td');
@@ -499,9 +874,19 @@ function renderOverview(data) {
   const feed = Array.isArray(data.risk_feed) ? data.risk_feed : [];
   const funnel = data.funnel || {};
 
-  const runBadge = document.getElementById('runBadge');
-  if (runBadge && data.run_id) {
-    runBadge.textContent = `${dict.runLabel} #${data.run_id}`;
+  // Offline GeoIP status badge in topbar
+  const geoPill = document.getElementById('geoStatusPill');
+  if (geoPill && data.geoip_meta) {
+    geoPill.hidden = false;
+    if (data.geoip_meta.has_database) {
+      geoPill.classList.remove('is-fallback');
+      geoPill.textContent = dict.geoDbReady;
+      geoPill.title = data.geoip_meta.source || '';
+    } else {
+      geoPill.classList.add('is-fallback');
+      geoPill.textContent = dict.geoDbFallback;
+      geoPill.title = dict.geoDbFallbackTip;
+    }
   }
 
   // Hero KPIs
@@ -532,14 +917,15 @@ function renderOverview(data) {
     hero.appendChild(card);
   }
 
-  // Threat Posture Donut + compact stats
+  // Threat Posture Donut + compact stats (using deduplicated distinct_hosts)
   renderPostureDonut(document.getElementById('postureSvg'), obs.high_risk_ratio || 0, dict.pRatioLabel);
   const pStats = document.getElementById('postureStats');
   pStats.replaceChildren();
+  const hostDisplay = obs.distinct_hosts !== undefined ? obs.distinct_hosts : obs.unique_hosts;
   const statItems = [
     [dict.pEvents, fmtNum(obs.total_requests), 'v-cyan'],
     [dict.pSessions, fmtNum(obs.observed_sessions), ''],
-    [dict.pHosts, fmtNum(obs.unique_hosts), 'v-amber'],
+    [dict.pHosts, fmtNum(hostDisplay), 'v-amber'],
     [dict.pLinked, fmtNum(obs.linked_sessions), ''],
     [dict.pDropLog, fmtNum(obs.dropped_logs), obs.dropped_logs > 0 ? 'v-crimson' : ''],
     [dict.pDropAlert, fmtNum(obs.dropped_alerts), obs.dropped_alerts > 0 ? 'v-crimson' : ''],
@@ -558,10 +944,15 @@ function renderOverview(data) {
     pStats.appendChild(box);
   }
 
-  // Trend chart
-  renderTrendChart(document.getElementById('trendSvg'), data.timeline || []);
+  // Smart 5m / 30m Trend Chart
+  const t30 = Array.isArray(data.timeline) ? data.timeline : [];
+  const t5 = Array.isArray(data.timeline_5m) ? data.timeline_5m : [];
+  const use5m = t30.length < 6 && t5.length > 0;
+  const trendTag = document.getElementById('trendBucketTag');
+  if (trendTag) trendTag.textContent = use5m ? '5M BUCKETS' : '30M BUCKETS';
+  renderTrendChart(document.getElementById('trendSvg'), use5m ? t5 : t30);
 
-  // High-Risk Feed
+  // High-Risk Feed with GeoIP flag & label
   const feedEl = document.getElementById('riskFeedList');
   feedEl.replaceChildren();
   if (feed.length === 0) {
@@ -578,7 +969,7 @@ function renderOverview(data) {
       top.className = 'feed-top';
       const ipSpan = document.createElement('span');
       ipSpan.className = 'mono-ip';
-      ipSpan.textContent = item.ip || item.sid;
+      ipSpan.textContent = `${item.geo?.flag ? `${item.geo.flag} ` : ''}${item.ip || item.sid}`;
       top.appendChild(ipSpan);
       top.appendChild(makeRiskBadge(item.risk ?? 0, item.status === 403 || item.decision === 'soft_block'));
 
@@ -599,7 +990,7 @@ function renderOverview(data) {
     }
   }
 
-  // Top Sources Ranked List
+  // Top Sources Ranked List with GeoIP Attribution
   const rankEl = document.getElementById('topSourcesList');
   rankEl.replaceChildren();
   if (sources.length === 0) {
@@ -621,7 +1012,7 @@ function renderOverview(data) {
       badge.textContent = String(idx + 1).padStart(2, '0');
       const ipSpan = document.createElement('span');
       ipSpan.className = 'mono-ip';
-      ipSpan.textContent = s.ip;
+      ipSpan.textContent = `${s.geo?.flag ? `${s.geo.flag} ` : ''}${s.ip}`;
       left.appendChild(badge);
       left.appendChild(ipSpan);
       const cnt = document.createElement('span');
@@ -629,6 +1020,10 @@ function renderOverview(data) {
       cnt.textContent = fmtNum(s.requests);
       top.appendChild(left);
       top.appendChild(cnt);
+
+      const geoSub = document.createElement('div');
+      geoSub.className = 'geo-sub';
+      geoSub.textContent = geoLabelFor(s.geo);
 
       const meta = document.createElement('div');
       meta.className = 'rank-meta';
@@ -639,6 +1034,7 @@ function renderOverview(data) {
       meta.appendChild(makeRiskBadge(s.max_risk ?? 0, s.blocked_hits > 0 && s.max_risk >= 70));
 
       btn.appendChild(top);
+      btn.appendChild(geoSub);
       btn.appendChild(meta);
       btn.addEventListener('click', () => void openSource(s.ip));
       rankEl.appendChild(btn);
@@ -647,13 +1043,13 @@ function renderOverview(data) {
 
   // Callouts on Center Stage
   document.getElementById('calloutTopIp').textContent = sources[0]
-    ? `${sources[0].ip} (${fmtNum(sources[0].requests)})`
+    ? `${sources[0].geo?.flag ? `${sources[0].geo.flag} ` : ''}${sources[0].ip} (${fmtNum(sources[0].requests)})`
     : '—';
   document.getElementById('calloutTopPath').textContent = lastLearned[0]
     ? `${lastLearned[0].path} (${fmtNum(lastLearned[0].hits)})`
     : '—';
 
-  // Interaction Funnel
+  // Interaction Funnel (Kill-Chain + separated Enforcement)
   const fBase = Math.max(1, Number(funnel.recon_requests) || 1);
   renderLedMeters(document.getElementById('funnelList'), [
     { label: dict.fRecon, value: funnel.recon_requests || 0, ratio: (funnel.recon_requests || 0) / fBase, tone: 'cyan' },
@@ -661,6 +1057,8 @@ function renderOverview(data) {
     { label: dict.fBait, value: funnel.bait_or_canary_hits || 0, ratio: (funnel.bait_or_canary_hits || 0) / fBase, tone: 'amber' },
     { label: dict.fMcpTool, value: funnel.mcp_tool_hits || 0, ratio: (funnel.mcp_tool_hits || 0) / fBase, tone: 'emerald' },
     { label: dict.fHigh, value: funnel.high_risk_hits || 0, ratio: (funnel.high_risk_hits || 0) / fBase, tone: 'crimson' },
+  ]);
+  renderLedMeters(document.getElementById('funnelEnforcement'), [
     { label: dict.fBlocked, value: funnel.blocked_hits || 0, ratio: (funnel.blocked_hits || 0) / fBase, tone: 'violet' },
   ]);
 
@@ -821,6 +1219,41 @@ document.getElementById('mapSessionBtn')?.addEventListener('click', () => {
   renderMap();
 });
 
+// Quick filter chips
+function wireQuickChips(containerId, tableName, renderFn) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.chip-btn');
+    if (!btn) return;
+    tableState[tableName].chip = btn.getAttribute('data-chip') || 'all';
+    for (const el of container.querySelectorAll('.chip-btn')) {
+      el.classList.toggle('active', el === btn);
+    }
+    renderFn();
+  });
+}
+wireQuickChips('sourceQuickChips', 'sources', renderSourcesTable);
+wireQuickChips('sessionQuickChips', 'sessions', renderSessionsTable);
+
+// Sortable table headers
+for (const th of document.querySelectorAll('th.sortable')) {
+  th.addEventListener('click', () => {
+    const tableName = th.getAttribute('data-table');
+    const sortKey = th.getAttribute('data-sort');
+    if (!tableName || !sortKey || !tableState[tableName]) return;
+    const st = tableState[tableName];
+    if (st.sortKey === sortKey) {
+      st.sortDir = st.sortDir === 'desc' ? 'asc' : 'desc';
+    } else {
+      st.sortKey = sortKey;
+      st.sortDir = 'desc';
+    }
+    if (tableName === 'sources') renderSourcesTable();
+    else renderSessionsTable();
+  });
+}
+
 // Filters
 document.getElementById('sourceSearch')?.addEventListener('input', renderSourcesTable);
 document.getElementById('sourceRiskFilter')?.addEventListener('change', renderSourcesTable);
@@ -849,15 +1282,6 @@ tickClock();
 setInterval(tickClock, 1000);
 
 // Actions
-document.getElementById('newRunBtn')?.addEventListener('click', async () => {
-  const res = await fetch('/api/runs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-    body: '{}',
-  });
-  if (res.ok) await loadOverview();
-});
-
 document.getElementById('langBtn').addEventListener('click', async () => {
   const next = currentLang === 'zh-CN' ? 'en' : 'zh-CN';
   const res = await fetch('/api/lang', {
@@ -883,7 +1307,7 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   window.location.href = '/login';
 });
 
-// Dialog close & Safari light-dismiss fallback (Modern Web Guidance)
+// Dialog close & Safari light-dismiss fallback
 const detailDialog = document.getElementById('detailDialog');
 document.getElementById('closeDialogBtn').addEventListener('click', () => {
   if (detailDialog.open) detailDialog.close();

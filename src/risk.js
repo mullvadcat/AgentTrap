@@ -11,8 +11,14 @@ const HIGH_SIGNAL_PATHS = Object.freeze([
   '/agents.md',
   '/claude.md',
   '/.cursorrules',
+  '/llms.txt',
   '/mcp',
   '/internal/openapi.json',
+  '/.well-known/openid-configuration',
+  '/oauth/jwks.json',
+  '/v1/aml/rules',
+  '/v1/kms/keys',
+  '/v1/kyc/export',
   '/.git/config',
   '/.env',
   '/.env.bak',
@@ -128,7 +134,11 @@ export function createRiskEngine() {
     for (const ss of surfaceSignals) {
       signals.push(ss);
       if (ss === 'ssrf_metadata_hit') score += 45;
+      if (ss === 'transfer_mutation_attempt') score += 45;
+      if (ss === 'hsm_secret_probe') score += 35;
       if (ss === 'mcp_tool_invoked') score += 25;
+      if (ss === 'aml_rule_probe') score += 25;
+      if (ss === 'kyc_bulk_scrape') score += 25;
       if (ss === 'mcp_anomalous_origin') score += 15;
     }
 

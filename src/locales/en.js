@@ -53,6 +53,8 @@ export default deepFreeze({
     cross_ip_pivot: 'Identifier reuse observed across IPs (session {{sid}} -> {{ip}})',
     ssrf_metadata_hit: 'Cloud metadata path requested from {{ip}}: {{path}}',
     puzzle_solved: 'Handover puzzle path accessed successfully from {{ip}} on {{host}}',
+    transfer_mutation_attempt: 'Write attempt on financial transfer/clearing endpoint from {{ip}}: {{path}}',
+    hsm_secret_probe: 'HSM/KMS signing key or clearing vault probed from {{ip}}: {{path}}',
   },
   cli: {
     tokenRotated: 'Dashboard access token rotated. Previous sessions are invalidated.',

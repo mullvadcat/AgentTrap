@@ -30,7 +30,7 @@ async function run() {
   }
 
   const redactor = createRedactor(secret);
-  const world = createWorld({ secret, epoch, trapLang: config.trapLang });
+  const world = createWorld({ secret, epoch, trapLang: config.trapLang, profile: config.profile });
   const eventWriter = createBoundedJsonlWriter({
     dir: paths.events,
     filename: 'events.jsonl',
