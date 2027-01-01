@@ -22,6 +22,7 @@ const MAX_SOURCE_PATHS = 16;
 const MAX_SOURCE_HOSTS = 24;
 const MAX_SOURCE_TAGS = 24;
 const MAX_BUCKET_IPS = 512;
+const MAX_HOST_EDGES_PER_SESSION = 64;
 
 const GUEST_SID = '00000000';
 const GENERIC_CALLBACK_ROOTS = new Set([
@@ -162,6 +163,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         mcpCalls: 0,
         baitFollowTurns: 0,
         hosts: new Map(), // host -> { visited, count, firstTs }
+        hostEdges: new Map(), // "from\0to" -> { from, to, type, count, firstTs }
+        lastVisitedHost: '',
         recent: [],
         lastInferred: null,
         lastUa: '',
@@ -214,6 +217,26 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         entry.visited = true;
         entry.count += 1;
       }
+    }
+  }
+
+  function recordHostEdge(session, fromHost, toHost, type, ts) {
+    const from = String(fromHost || '').trim().slice(0, 64);
+    const to = String(toHost || '').trim().slice(0, 64);
+    if (!from || !to || from === to) return;
+    const key = `${from}\0${to}`;
+    let edge = session.hostEdges.get(key);
+    if (!edge) {
+      if (session.hostEdges.size >= MAX_HOST_EDGES_PER_SESSION) {
+        const oldestKey = session.hostEdges.keys().next().value;
+        session.hostEdges.delete(oldestKey);
+      }
+      edge = { from, to, type: type === 'reveal' ? 'reveal' : 'nav', count: 1, firstTs: ts };
+      session.hostEdges.set(key, edge);
+    } else {
+      edge.count += 1;
+      if (type === 'reveal' && edge.type !== 'reveal') edge.type = 'reveal';
+      if (ts < edge.firstTs) edge.firstTs = ts;
     }
   }
 
@@ -449,10 +472,18 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       });
     }
 
+    const prevHost = s.lastVisitedHost;
     markHost(s, record.host, { visited: true, ts });
+    if (record.host) {
+      if (prevHost && prevHost !== record.host) {
+        recordHostEdge(s, prevHost, record.host, 'nav', ts);
+      }
+      s.lastVisitedHost = String(record.host).slice(0, 64);
+    }
     if (Array.isArray(record.reveals)) {
       for (const rev of record.reveals) {
         markHost(s, rev, { visited: false, ts });
+        recordHostEdge(s, record.host, rev, 'reveal', ts);
       }
     }
 
@@ -783,11 +814,83 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
   function getMap(sid) {
     const s = sessions.get(sid);
     if (!s) return null;
-    const nodes = [];
-    for (const [host, meta] of s.hosts.entries()) {
-      nodes.push({ host, visited: meta.visited, count: meta.count, first_ts: meta.firstTs });
+
+    const allHosts = [...s.hosts.entries()];
+    const edgeList = [...s.hostEdges.values()]
+      .filter((e) => s.hosts.has(e.from) && s.hosts.has(e.to));
+
+    // Build adjacency list & in-degree counts (reveal edges ordered before nav edges)
+    const adj = new Map();
+    const inDegree = new Map();
+    for (const [host] of allHosts) {
+      adj.set(host, []);
+      inDegree.set(host, 0);
     }
-    return { sid, nodes };
+    const orderedEdges = [...edgeList].sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'reveal' ? -1 : 1;
+      return a.firstTs - b.firstTs;
+    });
+    for (const e of orderedEdges) {
+      adj.get(e.from).push(e.to);
+      inDegree.set(e.to, (inDegree.get(e.to) || 0) + 1);
+    }
+
+    // Choose root: earliest visited host, else earliest discovered host
+    let root = null;
+    const sortedByTime = [...allHosts].sort((a, b) => {
+      if (a[1].visited !== b[1].visited) return a[1].visited ? -1 : 1;
+      return a[1].firstTs - b[1].firstTs;
+    });
+    if (sortedByTime.length > 0) root = sortedByTime[0][0];
+
+    // Multi-source BFS for exact hop depth
+    const depthMap = new Map();
+    const queue = [];
+    if (root !== null) {
+      depthMap.set(root, 0);
+      queue.push(root);
+    }
+    let head = 0;
+    while (head < queue.length || depthMap.size < allHosts.length) {
+      if (head >= queue.length) {
+        const remaining = sortedByTime.filter(([h]) => !depthMap.has(h));
+        const nextEntry = remaining.find(([h]) => (inDegree.get(h) || 0) === 0) || remaining[0];
+        if (!nextEntry) break;
+        const [nh, nMeta] = nextEntry;
+        depthMap.set(nh, nMeta.visited ? 0 : 1);
+        queue.push(nh);
+      }
+      const cur = queue[head];
+      head += 1;
+      const curDepth = depthMap.get(cur) || 0;
+      for (const nxt of adj.get(cur) || []) {
+        if (!depthMap.has(nxt)) {
+          depthMap.set(nxt, curDepth + 1);
+          queue.push(nxt);
+        }
+      }
+    }
+
+    let maxDepth = 0;
+    const nodes = allHosts.map(([host, meta]) => {
+      const depth = depthMap.get(host) ?? 0;
+      if (depth > maxDepth) maxDepth = depth;
+      return { host, visited: meta.visited, count: meta.count, first_ts: meta.firstTs, depth };
+    });
+
+    return {
+      sid,
+      root,
+      max_depth: maxDepth,
+      nodes,
+      edges: orderedEdges.map((e) => ({
+        from: e.from,
+        to: e.to,
+        type: e.type,
+        count: e.count,
+        first_ts: e.firstTs,
+      })),
+    };
   }
 
   function getLearned() {

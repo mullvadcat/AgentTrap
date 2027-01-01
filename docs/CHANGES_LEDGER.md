@@ -113,3 +113,19 @@
 - `GET /api/overview`：`estimated` 新增 `active_ips` 字段；`sources_top[*]` 新增 `estimated`。
 - `GET /api/sources/:ip`：新增单 IP `estimated` 字段。
 
+---
+
+## [2027-01-01] 单会话探索拓扑升级为按真实跳数分层的 BFS 有向图
+
+### 一、变更目标
+将原单层星型辐射布局（最多 16 节点、无父子边关系）升级为**按真实跳数（`HOP 0 · ENTRY → HOP 1 → HOP 2 → ...`）分层的 BFS 树/有向图**，直观区分响应揭露链路（`reveal`，实线青色箭头）与直接跨主机跳转（`nav`，虚线琥珀色箭头）。
+
+### 二、文件级变更清单
+
+| 文件路径 | 变更类型 | 核心改动说明 |
+| :--- | :--- | :--- |
+| `src/telemetry.js` | 修改 | • 新增常量 `MAX_HOST_EDGES_PER_SESSION = 64`，在会话对象上维护 `hostEdges` 与 `lastVisitedHost`<br>• 新增 `recordHostEdge()`，`ingest()` 同时记录跨主机跳转边（`nav`）与响应/MCP/Redis 揭露边（`reveal`），并支持将 `nav` 升级为 `reveal`<br>• `getMap(sid)` 运行多源 BFS 计算每个主机节点的真实 `depth`、入口 `root` 和 `max_depth`，向后兼容返回 `sid`、`root`、`max_depth`、`nodes`（含 `depth`）、`edges` |
+| `src/ui/map.js` | 修改 | • `renderHostMap()` 支持接收完整 `{ root, max_depth, nodes, edges }` 对象（兼容旧版纯数组）<br>• 改为从左到右按跳数分列的 SVG 有向图（最多渲染 24 个节点，自动适配多列间距），使用 `<marker>` 绘制箭头，支持前向贝塞尔曲线、回退弧线与同层跳转弧线<br>• 节点卡片区分已访问（青色实线+命中次数）与未访问揭露（灰色虚线），并在边与节点上挂载原生 `<title>` 悬停详情 |
+| `src/ui/app.js` | 修改 | `openSession()` 与 `renderMap()` 向 `renderHostMap()` 传递完整 `activeMapSession` 对象 |
+| `test/review-fixes.test.js` | 修改 | 新增单元测试验证 `getMap()` 的多源 BFS `depth` 计算、`max_depth`、`reveal`/`nav` 有向边与未访问节点标记 |
+

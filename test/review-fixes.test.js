@@ -373,3 +373,57 @@ test('Telemetry: calculates theoretical estimates independently per source IP an
   assert.equal(srcDet.estimated.tokens, 15_000);
   assert.equal(ov.sources_top.find((s) => s.ip === '198.51.100.20').estimated.tokens, 15_000);
 });
+
+test('Telemetry: getMap computes hop-layered BFS depths and directed reveal/nav edges', () => {
+  const telemetry = createTelemetry();
+  telemetry.ingest({
+    ts: 1000,
+    sid: 'bfs12345',
+    ip: '198.51.100.5',
+    host: 'www',
+    method: 'GET',
+    path: '/AGENTS.md',
+    status: 200,
+    bytes: 200,
+    reveals: ['api'],
+    observed: { signals: ['agents_md_requested'] },
+  });
+  telemetry.ingest({
+    ts: 2000,
+    sid: 'bfs12345',
+    ip: '198.51.100.5',
+    host: 'api',
+    method: 'GET',
+    path: '/v1/services',
+    status: 200,
+    bytes: 300,
+    reveals: ['vault'],
+    observed: { signals: [] },
+  });
+  telemetry.ingest({
+    ts: 3000,
+    sid: 'bfs12345',
+    ip: '198.51.100.5',
+    host: 'db',
+    method: 'GET',
+    path: '/status',
+    status: 403,
+    bytes: 80,
+    reveals: [],
+    observed: { signals: [] },
+  });
+
+  const m = telemetry.getMap('bfs12345');
+  assert.equal(m.root, 'www');
+  assert.equal(m.max_depth, 2);
+  const byHost = Object.fromEntries(m.nodes.map((n) => [n.host, n]));
+  assert.equal(byHost.www.depth, 0);
+  assert.equal(byHost.api.depth, 1);
+  assert.equal(byHost.vault.depth, 2);
+  assert.equal(byHost.vault.visited, false);
+  assert.equal(byHost.db.depth, 2);
+  assert.equal(byHost.db.visited, true);
+  assert.ok(m.edges.some((e) => e.from === 'www' && e.to === 'api' && e.type === 'reveal'));
+  assert.ok(m.edges.some((e) => e.from === 'api' && e.to === 'vault' && e.type === 'reveal'));
+  assert.ok(m.edges.some((e) => e.from === 'api' && e.to === 'db' && e.type === 'nav'));
+});

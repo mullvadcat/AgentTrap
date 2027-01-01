@@ -687,7 +687,7 @@ async function openSession(sid) {
   if (mapRes.ok) {
     activeMapSession = await mapRes.json();
     if (mapMode === 'session') {
-      renderHostMap(document.getElementById('mapSvg'), activeMapSession.nodes);
+      renderHostMap(document.getElementById('mapSvg'), activeMapSession);
     }
   }
 }
@@ -860,7 +860,7 @@ function renderMap() {
     titleEl.textContent = mapMode === 'session' ? dict.mapSessionHeading : dict.mapHeading;
   }
   if (mapMode === 'session') {
-    renderHostMap(svgEl, activeMapSession?.nodes || []);
+    renderHostMap(svgEl, activeMapSession || { nodes: [], edges: [] });
   } else {
     renderGlobalTopology(svgEl, lastOverview?.global_topology || {}, {
       onSelectIp: (ip) => void openSource(ip),

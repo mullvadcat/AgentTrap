@@ -301,60 +301,173 @@ export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}
   });
 }
 
-export function renderHostMap(svgEl, nodes) {
+export function renderHostMap(svgEl, mapData) {
   svgEl.replaceChildren();
-  const list = Array.isArray(nodes) ? nodes.slice(0, 16) : [];
+  const rawNodes = Array.isArray(mapData) ? mapData : (Array.isArray(mapData?.nodes) ? mapData.nodes : []);
+  const rawEdges = Array.isArray(mapData) ? [] : (Array.isArray(mapData?.edges) ? mapData.edges : []);
+  const w = 800;
+  const h = 360;
   const cx = 400;
   const cy = 180;
-  if (list.length === 0) {
+
+  if (rawNodes.length === 0) {
     svgEl.appendChild(el('text', {
       x: cx, y: cy, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 12,
     }, 'No nodes'));
     return;
   }
 
-  for (const r of [70, 130]) {
-    svgEl.appendChild(el('circle', {
-      cx, cy, r, fill: 'none', stroke: 'rgba(56,189,248,0.14)', 'stroke-dasharray': '4 5',
-    }));
+  // Sort nodes by depth, visited status, then earliest discovery, capping at 24 for legibility
+  const list = [...rawNodes]
+    .sort((a, b) => (a.depth ?? 0) - (b.depth ?? 0) || (b.visited ? 1 : 0) - (a.visited ? 1 : 0) || (a.first_ts || 0) - (b.first_ts || 0))
+    .slice(0, 24);
+  const visibleSet = new Set(list.map((n) => n.host));
+
+  // Group into hop layers (depth 0, 1, 2, ...)
+  const layersMap = new Map();
+  for (const node of list) {
+    const d = Number.isFinite(node.depth) && node.depth >= 0 ? Math.trunc(node.depth) : 0;
+    if (!layersMap.has(d)) layersMap.set(d, []);
+    layersMap.get(d).push(node);
   }
+  const depthKeys = [...layersMap.keys()].sort((a, b) => a - b);
+  const numLayers = depthKeys.length;
 
-  const rx = 270;
-  const ry = 122;
-
-  list.forEach((node, idx) => {
-    const angle = (idx / Math.max(1, list.length)) * Math.PI * 2 - Math.PI / 2;
-    const x = list.length === 1 ? cx : Math.round(cx + Math.cos(angle) * rx);
-    const y = list.length === 1 ? cy : Math.round(cy + Math.sin(angle) * ry);
-
-    if (idx > 0) {
-      svgEl.appendChild(el('line', {
-        x1: cx, y1: cy, x2: x, y2: y,
-        stroke: node.visited ? 'rgba(34,211,238,0.48)' : 'rgba(148,163,184,0.28)',
-        'stroke-width': node.visited ? 1.5 : 1,
-        'stroke-dasharray': node.visited ? 'none' : '3 4',
-      }));
-    }
-
-    const c = el('circle', {
-      cx: x, cy: y, r: node.visited ? 11 : 7,
-      fill: node.visited ? 'rgba(34,211,238,0.22)' : 'rgba(148,163,184,0.14)',
-      stroke: node.visited ? '#22d3ee' : '#64748b',
-      'stroke-width': node.visited ? 1.8 : 1.1,
+  // Arrowhead markers for directed edges
+  const defs = el('defs');
+  const addMarker = (id, color) => {
+    const m = el('marker', {
+      id, viewBox: '0 0 10 10', refX: 8, refY: 5,
+      markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
     });
-    c.appendChild(el('title', {}, `${node.host || ''} (${node.visited ? `${node.count || 0} hits` : 'unvisited'})`));
-    svgEl.appendChild(c);
+    m.appendChild(el('path', { d: 'M0,1 L10,5 L0,9 Z', fill: color }));
+    defs.appendChild(m);
+  };
+  addMarker('arrowReveal', '#22d3ee');
+  addMarker('arrowNav', '#f59e0b');
+  svgEl.appendChild(defs);
 
-    if (node.visited && node.count > 0) {
-      svgEl.appendChild(el('text', {
-        x, y: y + 3, 'text-anchor': 'middle', fill: '#f8fafc',
-        'font-size': 8.5, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
-      }, String(node.count)));
+  // Subtle radial backdrop for depth feel
+  svgEl.appendChild(el('circle', {
+    cx, cy, r: 150, fill: 'none', stroke: 'rgba(56,189,248,0.06)', 'stroke-dasharray': '4 6',
+  }));
+
+  const nodeW = numLayers >= 5 ? 116 : numLayers >= 4 ? 132 : 148;
+  const nodeH = 30;
+  const padX = numLayers === 1 ? cx : 96;
+  const pos = new Map();
+
+  depthKeys.forEach((depth, colIdx) => {
+    const colNodes = layersMap.get(depth);
+    const x = numLayers === 1
+      ? cx
+      : Math.round(padX + (colIdx / Math.max(1, numLayers - 1)) * (w - padX * 2));
+
+    // Vertical guide & hop header
+    svgEl.appendChild(el('line', {
+      x1: x, y1: 30, x2: x, y2: h - 18,
+      stroke: 'rgba(56,189,248,0.10)', 'stroke-dasharray': '3 5',
+    }));
+    const hopLabel = depth === 0 ? 'HOP 0 · ENTRY' : `HOP ${depth}`;
+    svgEl.appendChild(el('text', {
+      x, y: 20, 'text-anchor': 'middle', fill: depth === 0 ? '#67e8f9' : '#64748b',
+      'font-size': 9.5, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
+    }, hopLabel));
+
+    const count = colNodes.length;
+    const availH = h - 76;
+    colNodes.forEach((node, rowIdx) => {
+      const y = count === 1
+        ? cy
+        : Math.round(48 + ((rowIdx + 0.5) / count) * availH);
+      pos.set(node.host, { x, y, depth, node });
+    });
+  });
+
+  // Draw directed edges (BFS reveal edges solid cyan, direct navigation dashed amber)
+  const visibleEdges = rawEdges.filter((e) => visibleSet.has(e.from) && visibleSet.has(e.to));
+  visibleEdges.forEach((edge) => {
+    const a = pos.get(edge.from);
+    const b = pos.get(edge.to);
+    if (!a || !b) return;
+    const isReveal = edge.type === 'reveal';
+    const color = isReveal ? '#22d3ee' : '#f59e0b';
+    const marker = isReveal ? 'url(#arrowReveal)' : 'url(#arrowNav)';
+
+    let d;
+    if (a.x < b.x) {
+      const x1 = a.x + nodeW / 2;
+      const x2 = b.x - nodeW / 2 - 4;
+      const midX = Math.round((x1 + x2) / 2);
+      d = `M${x1},${a.y} C${midX},${a.y} ${midX},${b.y} ${x2},${b.y}`;
+    } else if (a.x > b.x) {
+      // Back-edge curves smoothly above/below
+      const x1 = a.x - nodeW / 2;
+      const x2 = b.x + nodeW / 2 + 4;
+      const lift = Math.min(a.y, b.y) - 28;
+      d = `M${x1},${a.y} Q${Math.round((x1 + x2) / 2)},${Math.max(28, lift)} ${x2},${b.y}`;
+    } else {
+      // Same-layer vertical jump curves slightly to the right
+      const x1 = a.x + nodeW / 2;
+      const x2 = b.x + nodeW / 2 + 2;
+      const curveX = Math.min(w - 10, x1 + 30);
+      d = `M${x1},${a.y} C${curveX},${a.y} ${curveX},${b.y} ${x2},${b.y}`;
     }
 
-    svgEl.appendChild(el('text', {
-      x, y: y + 24, 'text-anchor': 'middle', fill: node.visited ? '#e2e8f0' : '#8ea0ba',
-      'font-size': 10.5, 'font-family': 'ui-monospace, monospace',
-    }, String(node.host || '').slice(0, 22)));
+    const pathAttrs = {
+      d,
+      fill: 'none',
+      stroke: color,
+      'stroke-opacity': isReveal ? 0.72 : 0.58,
+      'stroke-width': isReveal ? 1.7 : 1.3,
+      'marker-end': marker,
+    };
+    if (!isReveal) pathAttrs['stroke-dasharray'] = '4 4';
+    const pEl = el('path', pathAttrs);
+    pEl.appendChild(el('title', {}, `${edge.from} → ${edge.to} (${edge.type || 'reveal'} · ${edge.count || 1}×)`));
+    svgEl.appendChild(pEl);
   });
+
+  // Draw host node cards
+  list.forEach((node) => {
+    const p = pos.get(node.host);
+    if (!p) return;
+    const x0 = Math.round(p.x - nodeW / 2);
+    const y0 = Math.round(p.y - nodeH / 2);
+    const g = el('g', { class: 'topo-node' });
+    const statusText = node.visited ? `${node.count || 0} hits` : 'unvisited (revealed)';
+    g.appendChild(el('title', {}, `${node.host} · Hop ${p.depth} · ${statusText}`));
+
+    const rectAttrs = {
+      x: x0, y: y0, width: nodeW, height: nodeH, rx: 6,
+      fill: node.visited ? 'rgba(11, 28, 52, 0.94)' : 'rgba(15, 23, 42, 0.78)',
+      stroke: node.visited ? (p.depth === 0 ? '#67e8f9' : '#22d3ee') : '#64748b',
+      'stroke-width': node.visited ? 1.6 : 1.1,
+    };
+    if (!node.visited) rectAttrs['stroke-dasharray'] = '3 3';
+    g.appendChild(el('rect', rectAttrs));
+
+    const maxLabelChars = numLayers >= 5 ? 11 : numLayers >= 4 ? 13 : 15;
+    g.appendChild(el('text', {
+      x: x0 + 9, y: p.y + 3.5,
+      fill: node.visited ? '#f1f5f9' : '#94a3b8',
+      'font-size': 9.8, 'font-family': 'ui-monospace, monospace',
+    }, String(node.host || '').slice(0, maxLabelChars)));
+
+    const badgeText = node.visited ? String(node.count || 0) : '—';
+    g.appendChild(el('text', {
+      x: x0 + nodeW - 9, y: p.y + 3.5, 'text-anchor': 'end',
+      fill: node.visited ? '#67e8f9' : '#64748b',
+      'font-size': 9.2, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
+    }, badgeText));
+
+    svgEl.appendChild(g);
+  });
+
+  // Compact inline legend at bottom-right
+  const ly = h - 10;
+  svgEl.appendChild(el('text', {
+    x: w - 16, y: ly, 'text-anchor': 'end', fill: '#64748b',
+    'font-size': 8.8, 'font-family': 'ui-monospace, monospace',
+  }, `──▶ reveal   ┄┄▶ nav   ·   ${numLayers} hop layer${numLayers === 1 ? '' : 's'}   ·   ${list.length} host${list.length === 1 ? '' : 's'}`));
 }
