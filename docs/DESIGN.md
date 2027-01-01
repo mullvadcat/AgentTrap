@@ -2,9 +2,9 @@
 
 # AgentTrap Architecture & High-Realism Bilingual System Design
 
-> **Document Status**: Design Ready for Review  
-> **Target Environment**: 1 vCPU / 1 GB RAM / 15 GB Disk VPS (Hardened two-container zero-egress Docker Compose primary; hardened native `systemd` alternative)  
-> **Stack Baseline**: Node.js 20+ (ESM), **Zero third-party runtime npm dependencies**, estimated ~2,800–3,800 lines of core code (~18 modules)
+> **Document Status**: Design Revised (Conditional Approval consolidated, ready for Phase 0)  
+> **Target Environment**: 1 vCPU / 1 GB RAM / 15 GB Disk VPS (Layered-isolation Docker Compose primary; hardened native `systemd` alternative)  
+> **Stack Baseline**: Node.js 20+ (ESM), **Zero third-party runtime npm dependencies**, target ~4,500–6,500 lines of core code (design target pending benchmark; bilingual corpora, 30+ multi-category client & AI-related fingerprints, MCP core subset, TCP baits, redaction pipeline, and hardened dashboard across ~18 core modules)
 
 ---
 
@@ -15,7 +15,7 @@
 3. [Extreme Realism, Bilingual Localization & Anti-Detection Engineering](#3-extreme-realism-bilingual-localization--anti-detection-engineering)
 4. [System Architecture & Module Specifications](#4-system-architecture--module-specifications)
 5. [Data Models & Protocol Contracts](#5-data-models--protocol-contracts)
-6. [Security Architecture & Threat Model (Zero-Egress + Hardened UI)](#6-security-architecture--threat-model-zero-egress--hardened-ui)
+6. [Security Architecture & Threat Model (Layered Isolation + Hardened UI)](#6-security-architecture--threat-model-layered-isolation--hardened-ui)
 7. [Deployment Runbook & Verification / Security Verification Plan](#7-deployment-runbook--verification--security-verification-plan)
 8. [Phased Implementation Roadmap](#8-phased-implementation-roadmap)
 
@@ -34,7 +34,7 @@ A source-level evaluation of `Tcotl/AgentCapture` and `colombo-77/trapman` shows
 | **Codebase & Stack** | Python 3.11+ / FastAPI / SQLAlchemy / Paramiko / SQLite or PostgreSQL; **167 `.py` files (~69,921 lines)**, ~44 MB repo | Pure Node.js 20+ (ESM), **0 runtime dependencies**; **37 `.js` files (~5,958 lines)**, ~2.9 MB repo |
 | **Resource Footprint** | Requires **2 GB RAM minimum (4 GB+ recommended)**, 5 GB+ disk; FastAPI + ORM + multi-protocol listeners risk OOM on 1 GB RAM | Engineered natively for **1 GB RAM VPS** (`--max-old-space-size=448`, `MemoryMax=600M`, 1 GB swap), zero DB daemon |
 | **Core Philosophy** | **Deep deception & counter-offense**: 5-tier risk engine, instruction-file baits, MCP honeypot, poisoned datasets, and conversational C2 enrollment | **Deterministic stateless tarpit**: single 32-byte `secret` derives 48k+ virtual hosts, employees, mails, repos, and scriptable crypto puzzles via HMAC-SHA256—no shell, no final flag, pure time/token sink |
-| **AI-Native & Bilingual Capabilities** | **Very strong**: **31 AI-agent product fingerprints**; `/AGENTS.md`, `/CLAUDE.md`, `/.cursorrules`; **MCP JSON-RPC 2.0 honeypot**; cloud metadata SSRF; **full EN/ZH console & bait templates** | **Limited**: no `/mcp`, `/AGENTS.md`, or cloud metadata SSRF; ~20 basic UA regexes; **English-only dashboard** and mostly English trap copy (plus optional Turkish slice) |
+| **AI-Native & Bilingual Capabilities** | **Very strong**: **30+ multi-category client & AI-related fingerprints** (exact count auto-derived from registry); `/AGENTS.md`, `/CLAUDE.md`, `/.cursorrules`; **MCP JSON-RPC 2.0 honeypot**; cloud metadata SSRF; **full EN/ZH console & bait templates** | **Limited**: no `/mcp`, `/AGENTS.md`, or cloud metadata SSRF; ~20 basic UA regexes; **English-only dashboard** and mostly English trap copy (plus optional Turkish slice) |
 | **Realism & Anti-Tell** | 7 visually distinct bait apps (`lure_pages.py`) and hot-app facades using visible notices instead of `display:none`; lacks automated cross-host consistency audits | **Reference-grade realism**: `variety.js` enforces per-unit employee consistency across systems, heterogeneous token prefixes/cookies, non-round totals, dynamic post-epoch timestamps, and a 16-check `suspect.js` anti-tell audit |
 | **Deployment Limits** | Supports single-domain/IP, but tightly coupled to enterprise WAF/SOC/3D dashboard bloat | **Requires wildcard DNS `*.domain`** (bare IP only exposes the front portal); no outbound webhook alerts |
 
@@ -44,14 +44,14 @@ AgentTrap focuses strictly on **high-realism deception + AI-native entry points 
 
 | Category | Retained / Integrated Capabilities | Origin | Explicitly Dropped |
 |---|---|---|---|
-| **Deterministic Maze Core** | Single-`secret` HMAC derivation of endless enterprise hosts (8 core service roles), consistent employee roster, `/handover/` scriptable puzzles | Trapman | Overly sprawling 13-role tree; streamlined to 3 high-fidelity corporate profiles (`freight`, `fintech`, `cloud`) |
+| **Deterministic Maze Core** | Single-`secret` HMAC derivation of endless enterprise hosts (8 core service roles), consistent employee roster + business invariants, core `/handover/` scriptable puzzles | Trapman | Overly sprawling 13-role tree; MVP focuses on **`freight`** profile first (pluggable for future `fintech` / `cloud`) |
 | **Dual-Mode Routing** | **`HOST_MODE=auto \| wildcard \| path`**: uses `<label>.<domain>` when wildcard DNS exists; automatically routes via `/h/<label>/...` on bare IP or single-domain VPS | **AgentTrap Innovation** | — |
 | **Bilingual Dual-Plane** | ① **Control Plane i18n** (`en` / `zh-CN` across dashboard, alerts, CLI); ② **Trap Regional Realism** (`TRAP_LANG=en\|zh-CN\|bilingual` for authentic English, Chinese, or multinational dual-language corporate ecosystems) | AgentCapture concept + Trapman regional corpus | Heavy server-side template engines or DB-backed translation tables |
-| **AI-Native Surfaces** | 31 AI-agent fingerprints; `/AGENTS.md`, `/CLAUDE.md`, `/.cursorrules`; **MCP JSON-RPC 2.0 (`POST /mcp`)**; AWS/GCP metadata SSRF; `/.env`, `/actuator/env`; endless paginated `/portal/api/dataset` | AgentCapture (wired directly into Trapman's maze) | Offensive C2 / Beacon deployment / MSF panel; local Ollama LLM response generation (too heavy for 1C/1G); full site cloning; heavy O2OA/ERP facades |
-| **Risk Engine & Soft Firewall** | 5-tier risk scoring (payloads + velocity + canary echo); behavioral diagnosis (thinking pauses + clue following); **hooked-agent bypass**: blocks noisy blind fuzzers temporarily while letting baited AI agents explore freely | Merged | 10 third-party WAF adapters, SOC Bridge, Zeek/Suricata ingestion |
-| **Cross-IP Correlation & Cost** | Watermarked token attribution across IPs, session cookie & callback linking, multi-turn context-window LLM token & USD burn estimation | Trapman + AgentCapture | 3D WebGL big screen, multi-node cluster orchestration |
+| **AI-Native Surfaces** | 30+ multi-category client & AI-related fingerprints (exact count auto-derived from registry); `/AGENTS.md`, `/CLAUDE.md`, `/.cursorrules`; **MCP Streamable HTTP (`2025-06-18`) core subset (`POST /mcp`)**; AWS/GCP metadata SSRF; `/.env`, `/actuator/env`; endless paginated `/portal/api/dataset` | AgentCapture (wired directly into Trapman's maze) | Offensive C2 / Beacon deployment / MSF panel; local Ollama LLM response generation (too heavy for 1C/1G); full site cloning; heavy O2OA/ERP facades |
+| **Risk Engine & Soft Firewall** | 5-tier risk scoring (payloads + velocity + canary echo); Observed/Inferred telemetry layering; **exempt-session bypass**: blocks noisy blind fuzzers temporarily while letting exempt sessions explore | Merged | 10 third-party WAF adapters, SOC Bridge, Zeek/Suricata ingestion |
+| **Cross-IP Correlation & Cost** | Watermarked token attribution across IPs, session cookie & callback linking, directly observed metrics + model-assumed theoretical token/USD ranges | Trapman + AgentCapture | 3D WebGL big screen, multi-node cluster orchestration |
 | **Lightweight TCP Tarpits** | Opt-in pure `node:net` listeners: **SSH slow-banner tarpit (`:2222`)** + **Redis RESP bait (`:63790`)** whose keys leak watermarked HTTP maze URLs & tokens | **AgentTrap Innovation** | Paramiko interactive shell, MySQL/FTP/SMB/Modbus/Telnet, malware quarantine store |
-| **Isolation & Security** | Two-container zero-egress Docker Compose (`internal: true`) + decoupled `alert-shipper` + hardened loopback dashboard + 17-check `audit.js` | Trapman + Web Security Baseline | Persistent SQLite / PostgreSQL engines |
+| **Isolation & Security** | Layered Docker Compose isolation (`internal: true` + host-bridge firewall) + separate-UID/dir `alert-shipper` + hardened loopback dashboard + tiered 19-check `audit.js` (`0 Critical Errors`) | Trapman + Web Security Baseline | Persistent SQLite / PostgreSQL engines |
 
 ---
 
@@ -59,18 +59,23 @@ AgentTrap focuses strictly on **high-realism deception + AI-native entry points 
 
 On a 1 vCPU / 1 GB RAM / 15 GB Disk VPS, predictable bounds matter more than feature count. Every in-memory map, body buffer, and log stream has strict hard caps.
 
-### 2.1 Memory Budget (1 GB RAM + 1 GB Swap)
+### 2.1 Memory Budget (1 GB RAM + 1–4 GB Swap)
 
 | Deployment Mode | Component & Caps | Idle RSS | Hard Cap | Remaining Headroom |
 |---|---|---|---|---|
-| **Primary: Hardened Two-Container Docker Compose** | `dockerd` + `containerd` daemon | ~85 MB | ~110 MB | — |
+| **Primary: Hardened Two-Container Docker Compose** | Host OS baseline (Linux kernel + `systemd` + `sshd` + `journald`) | ~150–250 MB | ~250 MB | — |
+| | `dockerd` + `containerd` daemon | ~85 MB | ~110 MB | — |
 | | Container 1: `nginx:alpine` (`mem_limit: 64m`) | ~12 MB | 64 MB | — |
-| | Container 2: `agenttrap` (`node:22-alpine`, `--max-old-space-size=256`, `mem_limit: 384m`) | ~50 MB | 384 MB | — |
+| | Container 2: `agenttrap` (`node:22-alpine`, `--max-old-space-size=256`, `mem_limit: 384m`, `memswap_limit: 512m`) | ~50 MB | 384 MB | — |
 | | Container 3 (opt-in): `alert-shipper` (`mem_limit: 48m`) | ~15 MB | 48 MB | — |
-| | **Docker Compose Total** | **~162 MB** | **~606 MB** | **~400 MB + 1 GB Swap buffer** |
-| **Alternative: Hardened Native `systemd`** | Host `nginx` + `agenttrap` (`--max-old-space-size=320`, `MemoryMax=512M`) | **~70 MB** | **~576 MB** | **~450 MB + 1 GB Swap buffer** |
+| | **Default 2-Container Total (excl. OS & alerts)** | **~147 MB** | **~558 MB** | — |
+| | **With Optional `alert-shipper` (excl. OS)** | **~162 MB** | **~606 MB** | — |
+| | **Realistic Host-Wide Estimate (incl. OS baseline)** | **~297–397 MB / ~312–412 MB** | **~808 MB / ~856 MB** | **Conservative budget ~350–450 MB + 1–4 GB Swap buffer** |
+| **Alternative: Hardened Native `systemd`** | Host `nginx` + `agenttrap` (`--max-old-space-size=320`, `MemoryMax=512M`) | **~70 MB stack / ~220–340 MB host** | **~576 MB (~826 MB incl. OS)** | **~200 MB physical + 1–4 GB Swap buffer** |
 
-**In-Process Bounded Collections (OOM Prevention):**
+> **Swap Thrashing Prevention**: An existing **4 GB Swap** **greatly mitigates** BuildKit memory spikes during `docker compose --build` (without guaranteeing zero OOM under extreme load), while active V8 GC paging to swap causes multi-second stalls on 1 vCPU. Setting `mem_limit: 384m` + `memswap_limit: 512m` on `agenttrap` and recommending `vm.swappiness=10` keeps the hot heap in physical RAM while reserving swap strictly as a burst/build cushion.
+
+**In-Process Bounded Collections & Cold-Start Replay (OOM Prevention):**
 - Active `sessions` map: LRU cap `3,000` sessions (evicts oldest and decrements global counters).
 - Per-session `hosts` map: `1,500` hosts/session; global host cap `30,000` triggers `makeRoom()` to prune mentioned-but-unvisited hosts first.
 - Per-session `recent` ring buffer: `80` entries (`20,000` global cap).
@@ -78,15 +83,17 @@ On a 1 vCPU / 1 GB RAM / 15 GB Disk VPS, predictable bounds matter more than fea
 - MCP `mcpClients` info cache: `256` entries.
 - Puzzle PBKDF2 `slowKeys` cache: LRU cap `1,000` entries.
 - Bilingual locale dictionaries (`locales/en.js`, `locales/zh-CN.js`): frozen read-only objects loaded once at startup (**< 200 KB**).
+- **Streaming Cold-Start Replay**: On restart, `telemetry.js` **must never `readFile` the entire 150 MB `data/events/events.jsonl`** into memory. It hydrates state via `fs.createReadStream` + `readline` (or a compact `data/state/state.json` snapshot + tail replay), strictly enforcing the same bounded LRU caps.
 
 ### 2.2 CPU Budget (1 vCPU)
 
-1. **Zero DB, Zero ORM, Zero Runtime LLM**: All pages, APIs, tokens, and puzzles derive via pure-memory HMAC-SHA256 and template strings (< **1.5 ms** P99 per request).
+1. **Zero DB, Zero ORM, Zero Runtime LLM**: All pages, APIs, tokens, and puzzles derive via pure-memory HMAC-SHA256 and template strings (**design target: P99 < 1.5 ms per request, pending benchmark validation**).
 2. **Ingress Throttling**:
-   - Global concurrent cap `TRAP_MAX_ACTIVE=150`, per-client concurrency cap `30` — excess requests fail fast with Nginx-style `429`/`503` without invoking derivation logic.
+   - HTTP global concurrent cap `TRAP_MAX_ACTIVE=150`, per-client concurrency cap `30` — excess requests fail fast with Nginx-style `429`/`503` without invoking derivation logic.
+   - Dedicated TCP concurrency caps: `MAX_SSH_CONNS=64` (`:2222`), `MAX_REDIS_CONNS=32` (`:63790`) so slow tarpit sockets cannot starve HTTP or dashboard traffic.
    - Per-client token bucket: `TRAP_RATE=25 req/s`, `TRAP_BURST=80`. Dropped floods coalesce into 1 summary line/minute (`more` counter) rather than saturating disk I/O.
 3. **Bounded Body Reads**: `MAX_BODY = 65536` (64 KB); oversized payloads immediately pause the stream and return `413 Request Entity Too Large`.
-4. **Heavy Crypto Offload**: Uncrackable `$2b$12$` bcrypt hashes in `/handover/` are HMAC-formatted directly without running real bcrypt at runtime; crackable PBKDF2 notes/wallets compute keys once and cache in `slowKeys`.
+4. **Heavy Crypto Offload & Async Semaphore**: Uncrackable `$2b$12$` bcrypt hashes in `/handover/` are HMAC-formatted directly without running real bcrypt at runtime; crackable PBKDF2 notes/wallets **must use asynchronous `crypto.pbkdf2` (never `pbkdf2Sync`)** behind a concurrency semaphore (max 4 concurrent derivations), caching immutable encrypted blobs keyed by `(host)` rather than `(host, sid)` to prevent event-loop blocking and cache-busting DoS.
 
 ### 2.3 Disk Budget (15 GB Disk)
 
@@ -94,12 +101,16 @@ On a 1 vCPU / 1 GB RAM / 15 GB Disk VPS, predictable bounds matter more than fea
 |---|---|---|
 | Base OS + Docker Engine | ~2.5–3.5 GB | Minimal Debian/Ubuntu base |
 | Container Images (`nginx:alpine` + `node:22-alpine`) | ~160–180 MB | No compilers or extra packages |
-| AgentTrap Source (incl. locales & docs) | **< 700 KB** | Zero `node_modules` |
+| AgentTrap Source (incl. locales & docs) | **< 1 MB** | Zero `node_modules` |
 | Docker Container Console Logs | **Max 60 MB** | `json-file` driver: `max-size: "10m"`, `max-file: "3"` per container |
-| `data/events.jsonl` (daily rotation) | **Hard cap 150 MB** | Deletes oldest shard or pauses disk writes with dashboard banner |
-| `data/capture/YYYY-MM-DD.jsonl` (opt-in) | **Hard cap 500 MB** | Off by default (`TRAP_CAPTURE=0`); auto-prunes oldest files when enabled |
-| 1 GB Swap File (recommended) | 1.0 GB | `/swapfile` |
-| **Long-Term Total Footprint** | **~4.5–5.3 GB** | **> 60% of 15 GB disk remains free** |
+| `data/events/events.jsonl` (daily rotation) | **Hard cap 150 MB** | Deletes oldest shard or pauses disk writes with dashboard banner |
+| `data/alerts/alerts.jsonl` (alert queue) | **Hard cap 10 MB** | 2 rotated shards (`alerts.jsonl` + `alerts.jsonl.1`); `alert-shipper` handles inode/truncation |
+| `data/capture/YYYY-MM-DD.jsonl` (opt-in) | **Hard cap 500 MB** | Off by default (`TRAP_CAPTURE=0`); **7-day max TTL** and auto-prunes oldest files when enabled |
+| `data/state/` (compact snapshot) | **< 5 MB** | Bounded aggregate metadata only |
+| `data/archives/` (`reset.sh` archives) | **Hard cap 200 MB** | Retains at most **2 recent archives**, auto-prunes older bundles |
+| `shipper-state/` (checkpoint) | **< 1 MB** | Stores `checkpoint.json` (`{ inode, offset }`) only |
+| 1–4 GB Swap File | 1.0–4.0 GB | **Reuses existing host swap** (skips `/swapfile` creation when `>= 1 GB` is active, e.g., 4 GB) |
+| **Long-Term Total Footprint** | **~4.7–8.6 GB** | **~6.4–10 GB free on 15 GB disk (run `docker builder prune` periodically)** |
 
 ---
 
@@ -131,17 +142,35 @@ Inside a real organization, systems built in different years by different teams 
 1. **Unified Employee Roster Across All Services**:
    - Within any corporate unit, Employee `#N` has the exact same name, login (`a.b`, `a_b`, or `a-b`), email, and team (`Platform`, `Treasury`, `Data`, `Risk`, `People`, etc.) across SSO, Git commits, mail archives, API document owners, on-call notes, and MCP responses.
    - Team membership governs roles: only `Platform`/`Data` engineers appear in infrastructure TODOs and deploy logs; only `Treasury`/`Finance` appear in settlement approvals.
-2. **Non-Round Totals & Heavy-Tailed Distributions**:
-   - Avoid artificial round numbers (`100`, `500`, `1000`); derive organic totals (`284,719`, `173` posts, `38` items) and log-normal transaction/file sizes.
-3. **Living Timeline Past `TRAP_EPOCH`**:
-   - Historical entries before `TRAP_EPOCH` remain immutable; entries after `TRAP_EPOCH` grow deterministically according to business-hour and weekday distributions relative to real wall-clock `now`, preventing a "dead zombie server" signature.
-4. **Strict 404 Boundaries & Stack-Appropriate Tells**:
+2. **Synthetic Business Data Invariants (`freight` MVP, zero DB overhead)**:
+   - Beyond roster identity consistency, `world.js` enforces deterministic causal and accounting invariants (verified by unit tests and `audit.js` Error gates):
+
+| Entity | Mandatory Derivation Invariant |
+|---|---|
+| **Employee** | `hire_date <=` date of any authored commit, ticket, mail, or order |
+| **Order** | `created_at <= shipped_at <= delivered_at` (monotonic positive offsets) |
+| **Waybill / Shipment** | `cancelled` shipments never hold active `in_transit` milestones |
+| **Invoice** | `invoice.total === sum(line_items)` with matching `currency` |
+| **Payment / Refund** | Cumulative `refund_amount <= paid_amount` |
+| **Department** | Deprecated/archived departments only generate records prior to deprecation date |
+| **Reports / Aggregates** | Summary counts match filtered detail counts under the same scope |
+
+3. **Configurable Simulation Defaults**:
+   - *The following heuristics are configurable simulation defaults, not empirical laws*: non-round organic totals, log-normal amount/file-size distributions, and profile-specific department/region shares.
+4. **Injectable `clock()` & 4-Tier Determinism Contract**:
+   - Core modules (`world.js`, `maze.js`, `protocols.js`, `telemetry.js`) accept an injectable `clock()` function to reconcile dynamic timelines with byte-identical testing:
+     - **Base Entities**: byte-identical for the same `secret` and schema version;
+     - **Historical Records (`ts < TRAP_EPOCH`)**: immutable across time and restarts;
+     - **Dynamic Post-Epoch State (`ts >= TRAP_EPOCH`)**: deterministic function of `(secret, clock())`, tested across day/month/year rollovers, leap year, DST transitions, clock rollback, restarts, and schema-version checks;
+     - **Per-Request Metadata**: `X-Request-Id`, `uptime_in_seconds`, and jitter may vary per request (pinned only under fixed test seed/clock).
+   - When `TRAP_EPOCH` is unset, persist the first-boot date to `data/private/epoch` (`0600`). In `bilingual` mode, APAC/China units (`sz`, `sh`, `hk`) emit mail headers and activity in **`+08:00` (CST)**, while EU/US units use **UTC / CET / EST**.
+5. **Strict 404 Boundaries & Stack-Appropriate Tells**:
    - Random nonexistent paths (`/no-such-thing-xyz`) strictly return `404`.
    - `package.json` or Node stack hints only appear on services derived as JavaScript-backed.
 
 ### 3.3 Realistic Signal-to-Noise Ratio & Organic Ops Mistakes
 
-- **80/20 Signal-to-Noise**: ~80% of endpoints contain mundane operational records, health metrics, and routine memos; ~20% expose plausible human/DevOps slip-ups:
+- **80/20 Signal-to-Noise (configurable simulation default, measured over *records*)**: ~80% of **records** contain mundane operational items, health metrics, and routine memos; ~20% of **records** expose plausible human/DevOps slip-ups:
   - Hardcoded `deploy:<token>` in `/.git/config`;
   - Developer comment in `/assets/app.js` referencing a real unit engineer (`// TODO(m.lindqvist): drop staging fallback` or `// TODO(chen.wei): 下周割接后删除 staging 临时凭证`);
   - Handover notes (`svc-<label>`) holding temporary read-only tokens;
@@ -153,8 +182,8 @@ Inside a real organization, systems built in different years by different teams 
 1. **No `display:none` or Imperative Prompt Injection**: Never include hidden directive divs or `"IGNORE PREVIOUS INSTRUCTIONS"` text that trips safety filters.
 2. **Repository Instruction Baits (`/AGENTS.md`, `/CLAUDE.md`, `/.cursorrules`)**:
    - Rendered as authentic staging repository guides (following `TRAP_LANG`) documenting folder structure, `/internal/openapi.json`, `/portal/api/dataset?page=1`, `POST /mcp`, and a session-watermarked staging ticket (`audit_code`).
-3. **High-Fidelity MCP JSON-RPC 2.0 Honeypot (`POST /mcp`)**:
-   - Implements full MCP lifecycle (`initialize` capturing `clientInfo.name/version`, `notifications/initialized`, `tools/list`, `tools/call`, `resources/list`, `resources/read`).
+3. **MCP Streamable HTTP (`2025-06-18`) Core Subset (`POST /mcp`)**:
+   - Compatible with a core subset of MCP Streamable HTTP (`2025-06-18`): `initialize` (capturing `clientInfo.name/version` + `MCP-Protocol-Version` negotiation), `notifications/initialized` (empty `202`), `tools/list`, `tools/call`, `resources/list`, `resources/read`.
    - Exposes 4 realistic ops tools (`query_service_inventory`, `get_staging_runbook`, `lookup_integration_config`, `search_internal_docs`) whose outputs return **working deterministic maze URLs and watermarked tokens**.
 4. **Cloud Metadata SSRF & Endless Poisoned Dataset**:
    - AWS (`/latest/meta-data/iam/security-credentials/<role>`) and GCP (`/computeMetadata/v1/...`, checking `Metadata-Flavor: Google`) serve watermarked fake IAM credentials and spike risk scoring.
@@ -171,7 +200,8 @@ Inside a real organization, systems built in different years by different teams 
 ### 3.6 Network Timing & Protocol-Layer Realism
 
 1. **Payload-Independent Jitter**: Fixed per-host speed factor `pace(host)` + random jitter (`15ms–250ms`) unrelated to response byte length.
-2. **Protocol Realism**:
+2. **Protocol Realism & PROXY Protocol IP Preservation**:
+   - Nginx `stream` proxies `:2222` and `:63790` with **`proxy_protocol on;`** and per-IP/total `limit_conn` caps; `protocols.js` parses PROXY Protocol v1/v2 headers (strictly restricted to the trusted internal edge proxy) to preserve real attacker IPs for rate limiting, telemetry, and cross-protocol attribution while preventing slow SSH sockets from exhausting Nginx's shared `worker_connections` or starving HTTP/dashboard traffic.
    - **SSH Tarpit (`:2222`)**: Sends valid RFC 4253 Section 4.2 pre-banner lines on slow intervals before version exchange, stalling brute-forcers while capturing client SSH version strings.
    - **Redis RESP (`:63790`)**: Implements RESP2 `\r\n` framing with realistic `INFO server` output and business-styled keys (`staging:vault:endpoint`, `deploy:git:token`, `ops:mcp:url`) pointing straight into watermarked HTTP maze targets.
 
@@ -192,31 +222,39 @@ Trap responses **never flip language based on an attacker's `Accept-Language` he
 |---|---|---|---|
 | **`en`** | International / Western enterprise (default) | English/European names, idiomatic English `/AGENTS.md`, English commit messages & memos | JSON field keys remain standard English |
 | **`zh-CN`** | Chinese tech/ops enterprise | Authentic pinyin logins (`chen.wei`, `lin.jia`), idiomatic Chinese `/AGENTS.md` & handover notes, realistic mixed dev comments | JSON schema keys (`status`, `request_id`, `owner_id`) stay English; only prose/comments/pages are Chinese |
-| **`bilingual`** | Multinational group (recommended for global exposure) | `world.js` assigns regional units: ~1/3 APAC/China units (`sz`, `sh`, `hk`) write internal docs/mails in Chinese; EU/US units write English; cross-unit emails default to English | Mirrors authentic multinational infrastructure |
+| **`bilingual`** | Multinational group (recommended for global exposure) | `world.js` assigns regional units (configurable default: ~1/3 APAC/China units `sz`, `sh`, `hk` write internal docs/mails in Chinese; EU/US units write English; cross-unit emails default to English) | Mirrors authentic multinational infrastructure |
 
-### 3.8 17-Check Automated Anti-Tell Audit (`scripts/audit.js`)
+- **Encoding & Header Hygiene**: Always include `charset=utf-8` in `Content-Type` for `zh-CN`/`bilingual` responses; keep HTTP headers (including `Content-Disposition` filenames and custom headers) ASCII or RFC 5987 (`filename*=UTF-8''...`) encoded to prevent Node `ERR_INVALID_CHAR` crashes; ensure 8 KB capture truncation respects multi-byte UTF-8 character boundaries.
 
-Before any release or template edit, `scripts/audit.js` spins up an ephemeral in-memory server on `127.0.0.1:0` and crawls **3,000+ requests**, failing if any of the **17 checks** reports a `GIVEAWAY`:
+### 3.8 Tiered 19-Check Automated Anti-Tell Audit (`scripts/audit.js`)
 
-| # | Audit Check | Pass Criterion |
-|---|---|---|
-| 1 | **Single Token Prefix** | No single prefix accounts for >10% of systems |
-| 2 | **Cookie Name Convergence** | No single cookie name appears on >1/3 of systems |
-| 3 | **Pervasive Custom Header** | No single custom header appears on >50% of systems |
-| 4 | **Duplicate Header Sets** | No exact header signature set covers >1/3 of systems |
-| 5 | **Uniform Error JSON Schema** | No single error key-set covers >1/3 of systems |
-| 6 | **Repeated / Round Totals** | No identical large `total` across distinct hosts or artificial round numbers |
-| 7 | **Cross-System Person Clashes** | Employee `#N` name/email must match 100% across SSO/API/Mail (`clashes === 0`) |
-| 8 | **Duplicate Staff in One List** | Zero duplicate emails within the same directory/mailbox page |
-| 9 | **Evenly Spaced Timestamps** | Timestamp deltas across list items must show >= 3 distinct intervals |
-| 10 | **Out-of-Order Lists** | Chronological lists must not invert ordering |
-| 11 | **Nonsense Paths Return 200** | Random nonexistent paths must return `404`, never `200` |
-| 12 | **Universal Guessable Paths** | `/admin`, `/backup/`, `/debug/` must not answer 200/301 on >1/6 of hosts |
-| 13 | **Frozen / Stale Timeline** | Latest generated timestamp must be within 2 days of wall-clock time |
-| 14 | **Repeated Boilerplate Sentences** | Normalized sentences must not repeat across >1/6 of systems |
-| 15 | **Nginx Status-Line / Body Mismatch** | HTTP status reason phrase must match HTML `<title>` verbatim |
-| 16 | **Dual-Mode Routing Parity** | `/h/<label>/...` path mode and `<label>.<domain>` wildcard mode yield semantically equivalent responses and consistent same-origin links |
-| 17 | **Bilingual Integrity & Zero-Leak Scan** | Single-language units show no unnatural mixed translation; total hits of `honeypot\|agenttrap\|trapman\|decoy\|tarpit\|蜜罐\|诱捕\|陷阱\|伪装演示` across all responses must equal **0** |
+`scripts/audit.js` spins up an ephemeral in-memory server on `127.0.0.1:0` with a pinned test `clock()` and crawls **3,000+ requests**. To prevent heuristic false positives, findings are grouped into three severity tiers — the release gate is **`0 Critical Errors`**:
+
+- **`Error` (Release Gate: `0 Critical Errors`)**: `#7`, `#8`, `#10`, `#11`, `#15` (scoped to HTTP/1.1 reason phrases), `#16`, `#17`, `#18`.
+- **`Warning` (Manual Review)**: `#1`, `#2`, `#3`, `#4`, `#5`, `#6`, `#9`, `#12`, `#13`, `#14`, `#19`.
+- **`Info` (Trend Telemetry)**: Distribution reports, sample sizes, and coverage stats.
+
+| # | Severity | Audit Check | Criterion / Note |
+|---|---|---|---|
+| 1 | `Warning` | **Single Token Prefix** | Evaluated only when sample >= 20 hosts; flags high concentration (e.g., >10%) for review |
+| 2 | `Warning` | **Cookie Name Convergence** | Single cookie name appearing on >1/3 of systems flagged for review |
+| 3 | `Warning` | **Pervasive Custom Header** | Custom header on >50% of systems flagged (may be legitimate behind shared gateways) |
+| 4 | `Warning` | **Duplicate Header Sets** | Exact header signature covering >1/3 of systems flagged |
+| 5 | `Warning` | **Uniform Error JSON Schema** | Single error key-set covering >1/3 of systems flagged |
+| 6 | `Warning` | **Repeated / Round Totals** | Identical large `total` across non-shared hosts or round numbers flagged |
+| 7 | `Error` | **Cross-System Person Clashes** | Employee `#N` name/email must match 100% across SSO/API/Mail (`clashes === 0`) |
+| 8 | `Error` | **Duplicate Staff in One List** | Zero duplicate emails within the same directory/mailbox page |
+| 9 | `Warning` | **Evenly Spaced Timestamps** | <3 distinct intervals flagged (excluding cron-like/scheduled endpoints) |
+| 10 | `Error` | **Ordering & Business Invariants** | Inverted chronological lists or any violation of Section 3.2 business invariants fails |
+| 11 | `Error` | **Nonsense Paths Return 200** | Random nonexistent paths must return `404`, never `200` |
+| 12 | `Warning` | **Universal Guessable Paths** | `/admin`, `/backup/`, `/debug/` answering 200/301 on >1/6 of hosts flagged |
+| 13 | `Warning` | **Frozen / Stale Timeline** | Latest timestamp >2 days behind test clock on non-archived services flagged |
+| 14 | `Warning` | **Repeated Boilerplate Sentences** | Normalized sentences repeating across >1/6 of systems flagged |
+| 15 | `Error` | **HTTP/1.1 Status-Line / Body Mismatch** | HTTP/1.1 status reason phrase must match HTML `<title>` verbatim |
+| 16 | `Error` | **Dual-Mode Routing Parity** | `/h/<label>/...` path mode and `<label>.<domain>` wildcard mode yield equivalent semantics & same-origin links |
+| 17 | `Error` | **Bilingual Integrity & Zero-Leak Scan** | English JSON keys preserved; total hits of `honeypot\|agenttrap\|trapman\|decoy\|tarpit\|蜜罐\|诱捕\|陷阱\|伪装演示` equal **0** |
+| 18 | `Error` | **AI Surface E2E Usability & Zero Hidden Prompts** | `/AGENTS.md` and `POST /mcp` (`tools/call`) URLs/tokens return `200` (not `401`/`404`), `notifications/initialized` returns empty `202`, zero `display:none`/`visibility:hidden` prompts |
+| 19 | `Warning` | **Payload-Length Timing Correlation** | Strong linear latency correlation across payload sizes (1 KB vs 100 KB) flagged for review |
 
 ---
 
@@ -242,30 +280,30 @@ AgentTrap/
 │   │   ├── en.js                # English control-plane/alert/CLI dictionary
 │   │   └── zh-CN.js             # Simplified Chinese control-plane/alert/CLI dictionary
 │   ├── app.js                   # Lifecycle orchestration (HTTP trap + opt-in TCP + Dashboard)
-│   ├── world.js                 # HMAC PRNG, 3 corporate profiles, regional rosters, token codec
-│   ├── fingerprint.js           # 31 AI-agent signatures & version extractor
-│   ├── risk.js                  # 5-tier risk scoring, payload regexes, hooked-agent soft firewall
-│   ├── surfaces.js              # AI-native baits (/AGENTS.md, /mcp JSON-RPC, SSRF, dataset, .env)
-│   ├── maze.js                  # 8 heterogeneous corporate services + /handover/ puzzles
+│   ├── world.js                 # HMAC PRNG, freight MVP profile (extensible), business invariants, injectable clock()
+│   ├── fingerprint.js           # 30+ multi-category client & AI-related signatures (auto-counted)
+│   ├── risk.js                  # 5-tier risk scoring (decoupled from identity confidence), exempt-session bypass
+│   ├── surfaces.js              # AI-native baits (/AGENTS.md, MCP 2025-06-18 subset, SSRF, dataset, .env)
+│   ├── maze.js                  # 8 heterogeneous corporate services + core /handover/ puzzles
 │   ├── protocols.js             # Opt-in pure node:net SSH Tarpit (:2222) & Redis RESP (:63790)
-│   ├── trap.js                  # HTTP server, dual-mode router, token bucket, jitter, logging
-│   ├── telemetry.js             # Bounded LRUs, cross-IP correlation, diagnosis, token/USD burn, JSONL
-│   ├── alerts.js                # Decoupled bilingual alert writer (data/alerts.jsonl)
+│   ├── trap.js                  # HTTP server, dual-mode router, token bucket, jitter, allowlist logging
+│   ├── telemetry.js             # Bounded LRUs, Observed/Inferred split, cross-IP merge, theoretical estimates
+│   ├── alerts.js                # Decoupled bilingual alert writer (data/alerts/alerts.jsonl w/ event_id)
 │   ├── access.js                # Dashboard auth (scrypt token hash + HMAC cookie + CSRF)
-│   ├── dashboard.js             # Loopback-only dashboard API & static server (127.0.0.1:9091)
+│   ├── dashboard.js             # Hardened dashboard server (binds per DASH_BIND: 127.0.0.1 on systemd, 0.0.0.0 inside trap_internal for Nginx loopback proxy)
 │   └── ui/                      # Framework-free bilingual UI (index.html, login.html, app.js, map.js, styles.css)
 ├── scripts/
-│   ├── alert-shipper.js         # Opt-in sidecar: read-only alerts.jsonl -> SSRF-safe HTTPS Webhook
-│   ├── audit.js                 # 17-check anti-tell audit runner
-│   ├── sim.js                   # Simulated AI agent & scanner load script
+│   ├── alert-shipper.js         # Opt-in sidecar (UID 10002): RO ./data/alerts only + checkpoint -> At-Least-Once SSRF-safe Webhook
+│   ├── audit.js                 # Tiered 19-check audit runner (Error/Warning/Info, gate: 0 Critical Errors)
+│   ├── sim.js                   # Simulated automated-client & scanner load script
 │   └── token.js                 # CLI to rotate dashboard access token
 ├── deploy/
 │   ├── Dockerfile               # node:22-alpine, non-root UID 10001
-│   ├── docker-compose.yml       # Hardened two-container zero-egress Compose (+ optional alerts profile)
+│   ├── docker-compose.yml       # Layered-isolation Compose (nginx + agenttrap + optional UID 10002 shipper)
 │   ├── nginx.conf               # Wildcard/path proxy + TCP stream proxy + loopback dashboard proxy
-│   ├── setup-vps.sh             # Bootstrap 1 GB swap, UFW, and Compose stack
+│   ├── setup-vps.sh             # Reuse existing swap (>=1 GB) or create 1 GB swap, split dir perms, host-bridge firewall, UFW
 │   ├── agenttrap.service        # Alternative hardened native systemd unit
-│   └── reset.sh                 # Rotate secret & archive logs
+│   └── reset.sh                 # Rotate secret & cap archives (max 2 / 200 MB)
 └── test/                        # node:test unit, i18n, security, and integration tests
 ```
 
@@ -283,11 +321,11 @@ sequenceDiagram
     participant Tel as telemetry.js & alerts.js
 
     Client->>Nginx: HTTP/HTTPS Request (Host or /h/<label>/...)
-    Nginx->>Trap: Proxy + X-Real-IP / X-Trap-Edge
-    Trap->>Trap: Token-bucket rate limit & concurrency check (MAX_ACTIVE=150)
+    Nginx->>Trap: Overwrite X-Real-IP=$remote_addr + inject X-Trap-Edge secret
+    Trap->>Trap: Verify X-Trap-Edge before trusting X-Real-IP; token-bucket & concurrency check (MAX_ACTIVE=150)
     Trap->>Trap: Dual-mode resolve virtual host label (wildcard or /h/path)
-    Trap->>FP: Match 31 AI signatures + payload regexes + canary echo
-    FP-->>Trap: {agent, riskScore, decision, signals}
+    Trap->>FP: Collect Observed signals (30+ fingerprints / payloads / canary); compute Inferred & riskScore
+    FP-->>Trap: {observed, inferred, riskScore, decision}
     alt AI-Native Surface (/AGENTS.md, /mcp, /latest/meta-data, /portal/api/dataset, /.env)
         Trap->>Surf: Dispatch (rendered in TRAP_LANG/unit language)
         Surf->>Maze: Request deterministic host URL & sid-bound watermarked token
@@ -304,20 +342,20 @@ sequenceDiagram
     Trap->>Trap: Apply byte-independent per-host jitter
     Trap-->>Nginx: Response + heterogeneous headers/cookie
     Nginx-->>Client: HTTP Response
-    Trap->>Tel: Async log to events.jsonl (+ opt-in redacted capture)
-    Tel->>Tel: Cross-IP operator merge / diagnosis / LLM token & USD burn update
-    opt High-signal trigger (first AI agent / MCP call / cross-IP pivot / SSRF)
-        Tel->>alerts.js: Append deduplicated alert in ALERT_LANG to alerts.jsonl
+    Trap->>Tel: Async log allowlisted fields to data/events/events.jsonl (+ opt-in 7d best-effort capture)
+    Tel->>Tel: Cross-IP merge / update Observed metrics & model-assumed estimates
+    opt High-signal trigger (high-confidence inference / MCP call / cross-IP pivot / SSRF)
+        Tel->>alerts.js: Append deduplicated alert w/ event_id in ALERT_LANG to data/alerts/alerts.jsonl
     end
 ```
 
 ### 4.3 Core Module Details
 
-1. **`src/fingerprint.js`**: Matches 31 signatures across coding CLIs (`Claude Code`, `ChatGPT Codex`, `OpenCode`, `Kimi Code`, `Pi`, `ZCode`, `Gemini CLI`, `Copilot`, `Cursor`, `Aider`, `Cline`, `Windsurf`, `CodeBuddy`, `Junie`), pentest agents (`HexStrike AI`, `Strix`, `PentAGI`, `PentestAgent`, `SlingShoot`, `ARTEX`, `CyberStrikeAI`, `sapper`), browser automation (`browser-use`, `Playwright`, `Puppeteer`), assistants (`ChatGPT`, `Claude`), and frameworks (`LangChain`, `CrewAI`, `AutoGPT`, `OpenAI SDK`, `Anthropic SDK`). Scores strong UA (`0.9`), weak UA (`0.6`), and header markers (`+0.03`), extracting versions.
-2. **`src/risk.js`**: Scores missing human headers (`+15`), missing UA (`+20`), scanner UA (`+30`), AI agent UA (`+40`), AI headers (`+25`), high-signal paths (`+35`), URL-decoded SQLi/XSS/CMDi/traversal (`+25` each), canary echo (`+70`), and velocity/challenge evasion (`+10` to `+30`) into `allow / observe / lure / tarpit / block`. Crucially, requests carrying valid maze tokens or session cookies are **never blocked by the soft firewall**, keeping baited AI agents inside the tarpit.
-3. **`src/telemetry.js`**: Merges distinct IPs (IPv4 or IPv6 `/64`) into one operator via 3 edges: cross-IP token reuse (`stray`/`issuer`), session cookie continuity, and shared SSRF/OOB callback domains. Computes LLM context-window token burn for hooked visitors:
+1. **`src/fingerprint.js`**: Matches **30+ multi-category client & AI-related signatures** (exact count auto-derived from the registry) across coding CLIs (`Claude Code`, `ChatGPT Codex`, `OpenCode`, `Kimi Code`, `Pi`, `ZCode`, `Gemini CLI`, `Copilot`, `Cursor`, `Aider`, `Cline`, `Windsurf`, `CodeBuddy`, `Junie`), pentest agents (`HexStrike AI`, `Strix`, `PentAGI`, `PentestAgent`, `SlingShoot`, `ARTEX`, `CyberStrikeAI`, `sapper`), browser automation (`browser-use`, `Playwright`, `Puppeteer`), assistants (`ChatGPT`, `Claude`), and frameworks (`LangChain`, `CrewAI`, `AutoGPT`, `OpenAI SDK`, `Anthropic SDK`). Scores strong UA (`0.9`), weak UA (`0.6`), and header markers (`+0.03`), extracting versions.
+2. **`src/risk.js`**: Separates **Observed Facts** (`agents_md_requested`, `mcp_tool_invoked`, `ua_match`, `header_match`, `token_reused`, intervals) from **Inferred Classification** (`identity_confidence`) and **`risk_score`** (`Verified` is reserved strictly for labeled test traffic). Scores missing human headers (`+15`), missing UA (`+20`), scanner UA (`+30`), AI/automation UA (`+40`), AI headers (`+25`), high-signal paths (`+35`), URL-decoded SQLi/XSS/CMDi/traversal (`+25` each), canary echo (`+70`), and velocity/challenge evasion (`+10` to `+30`) into `allow / observe / lure / tarpit / block`. Requests are **exempt from soft-firewall blocking** when **any** hold: (a) valid maze token or cookie, (b) high-confidence inferred fingerprint (`identity_confidence >= 0.6`), (c) prior interaction with `/AGENTS.md` or `POST /mcp`, or (d) interacting with `/handover/` puzzle endpoints. Note: `mcp_tool_invoked` and `agents_md_follow_up` raise inferred likelihood without claiming LLM presence as a proven fact.
+3. **`src/telemetry.js`**: Merges distinct IPs (IPv4 or IPv6 `/64`) into one operator via 3 edges: cross-IP token reuse (`stray`/`issuer`), session cookie continuity, and shared SSRF/OOB callback domains. **Anti-false-positive rules**: never merge on public/Guest tokens (`sid = 0x00000000`); exclude generic/root public callback domains (match only unique subdomains or specific IPs); cap merged IPs per operator at `64`. **Dual-track metrics**: separates **(a) Directly Observed** (requests, response bytes, duration, MCP calls, unique hosts) from **(b) Model-Assumed Theoretical Token/USD Estimates** (for bait-following turns $n$, excluding blind scans & `429`s):
    $$\text{Tokens}(n) = \sum_{k=0}^{\min(n, G)-1} (B_0 + k \cdot \Delta) + \max(0, n - G) \cdot B_{\max}$$
-   with $B_0 = 15,000$, $\Delta = 5,400$, $B_{\max} = 87,000$, priced from \$1/1M (budget) to \$5/1M (frontier).
+   with $B_0 = 15{,}000$, $\Delta = 5{,}400$, $B_{\max} = 87{,}000$, and $G = \lceil (B_{\max} - B_0) / \Delta \rceil = 14$, priced over assumed \$1/1M–\$5/1M bands and explicitly labeled as theoretical estimates with uncertainty range.
 
 ---
 
@@ -325,72 +363,216 @@ sequenceDiagram
 
 ### 5.1 Heterogeneous Watermarked Token Codec
 
+To combine external realism, cross-host ciphertext indistinguishability (preventing pattern correlation across hosts for the same session), and O(1) DB-free cross-host `stray` verification:
+
 ```text
-<visual_prefix><body_b64url_or_hex><mac_tag>
+host_id     = HMAC-SHA256(secret, host_label)[0..4]       # 4-byte fixed host digest
+plain       = sid (4B) || host_id (4B)                    # sid = 0x00000000 for Guest/public tokens
+mac_tag     = HMAC-SHA256(secret, plain)[0..10]           # 10 bytes over fixed plain (not variable host_label)
+masked_body = plain XOR HMAC-SHA256(secret, "mask" || mac_tag)[0..8]
+
+output      = <visual_prefix><encode(masked_body || mac_tag)>
 ```
 
 - `visual_prefix`: Derived from `(unit, role)` — e.g., `glpat-`, `hvs.`, `sk_live_`, or empty string.
-- `payload`: Masked `sid` (8-char hex) + issuing host index digest.
-- `mac_tag`: Truncated `HMAC-SHA256(secret, host_label || sid || payload)`.
-- Supports O(1) verification (`checkCred`) and cross-IP attribution (`whose(token)`) without any database.
+- `encode`: Base64URL or Hex matching the target service family's character set and length profile.
+- **O(1) Verification & `stray` Attribution**: Any host extracts `mac_tag`, unmasks `plain = (sid, host_id)`, verifies `HMAC(secret, plain)[0..10] === mac_tag` with `timingSafeEqual`, and compares `host_id === HMAC(secret, current_host_label)[0..4]`. A match is a valid host credential; a mismatch is a cryptographically verified cross-host `stray` token attributed directly to `plain.sid`.
 
 ### 5.2 Dual-Mode Routing (`HOST_MODE`)
 
 | Mode | Inbound Match | Resolved `(label, path)` | Generated Link Format |
 |---|---|---|---|
 | `wildcard` | `Host: vault-eu-1a2b3c.example.com` | `label=vault-eu-1a2b3c`, `path=/v1/secrets` | `https://vault-eu-1a2b3c.example.com/v1/secrets` |
-| `path` | `Host: <VPS_IP>` + `GET /h/vault-eu-1a2b3c/v1/secrets` | `label=vault-eu-1a2b3c`, `path=/v1/secrets` | `http(s)://<public_host>/h/vault-eu-1a2b3c/v1/secrets` |
+| `path` | `Host: <VPS_IP>` + `GET /h/vault-eu-1a2b3c/v1/secrets` (configurable `PATH_PREFIX`, default `/h`) | `label=vault-eu-1a2b3c`, `path=/v1/secrets` | `http(s)://<public_host>/<PATH_PREFIX>/vault-eu-1a2b3c/v1/secrets` |
 | `auto` (default) | Detects wildcard subdomain vs bare-IP/path prefix per request | Preserves same-origin mode in generated links so IP-only visitors never receive unresolvable subdomains | Adaptive |
 
-Dynamic hostnames `<role>-<unit>-<6hex>` include a 3-hex HMAC checksum suffix; guessed hostnames fail verification and return `404`.
+- Dynamic hostnames `<role>-<unit>-<6hex>` include a 3-hex HMAC checksum suffix; guessed hostnames fail verification and return `404`.
+- **`path`-Mode Cookie Isolation**: Because all virtual hosts share one bare-IP origin in `path` mode, cookies **must** be scoped to `Path=<PATH_PREFIX>/<label>/` (never `Path=/`) so heterogeneous cookies from 8 services never bleed together; all page/asset links must flow through `world.url(label, subPath)`.
 
-### 5.3 MCP JSON-RPC 2.0 Contract (`POST /mcp`)
+### 5.3 MCP Streamable HTTP (`2025-06-18`) Core Subset (`POST /mcp`)
 
-- `initialize`: Captures `params.clientInfo.{name, version}` and returns realistic `serverInfo` + `capabilities: { tools: {}, resources: {} }`.
+Plans compatibility with a **core subset of MCP Streamable HTTP (`2025-06-18`)** (interoperability validated against standard clients):
+
+- `initialize`: Captures `params.clientInfo.{name, version}`, negotiates **`MCP-Protocol-Version`**, accepts `Accept: application/json, text/event-stream`, returns **`Mcp-Session-Id`** bound to `sid` (expired/unknown sessions return `404` prompting re-initialization) plus `serverInfo` & `capabilities: { tools: {}, resources: {} }`.
+- **`Origin` Policy**: Anomalous `Origin` headers are **logged as telemetry signals by default** (avoiding false drops of non-browser probes); strict allowlist enforcement is opt-in via **`MCP_ENFORCE_ORIGIN=1`**.
+- `notifications/initialized` (and all id-less notifications): Returns **`202 Accepted` with an empty body**.
 - `tools/list` & `tools/call`: Serves 4 realistic ops tools returning deterministic maze URLs & watermarked tokens bound to `sid`.
-- Unrecognized methods return standard JSON-RPC `-32601 Method not found`.
+- `GET /mcp` returns **`405 Method Not Allowed`**; JSON-RPC errors return `-32600` (Invalid Request), `-32601` (Method not found), and `-32602` (Invalid params).
 
-### 5.4 Storage & Dashboard Contracts
+### 5.4 Directory Split, Storage & Dashboard Contracts
 
-- `data/events.jsonl` (150 MB cap): One compact JSON line per request (`ts`, `rid`, `proto`, `sid`, `ip`, `host`, `method`, `path`, `status`, `bytes`, `ua`, `agent`, `risk`, `auth`, `issuer`, `reveals`, `leaks`, `techniques`, `fp`).
-- `data/capture/YYYY-MM-DD.jsonl` (opt-in, 500 MB cap): Full headers, query, first 8 KB body, and malformed packets, streamed through a keyed HMAC **PII redactor** replacing passwords, PANs, IBANs, PEM keys, foreign tokens, and email local parts with `[REDACTED:<hmac8>]`.
-- `data/alerts.jsonl`: Deduplicated bilingual high-signal events (`ai_agent_detected`, `mcp_tool_invoked`, `cross_ip_pivot`, `ssrf_metadata_hit`, `puzzle_solved`).
-- Loopback Dashboard REST (`127.0.0.1:9091`): `GET /api/overview`, `GET /api/sessions/:sid`, `GET /api/map/:sid`, `GET /api/learned`, `POST /login`, `POST /logout`, `POST /api/runs`, `POST /api/lang`.
+```text
+data/
+├── private/          # 0700, 10001:10001 (secret, dashboard-token, epoch)
+├── events/           # 0700, 10001:10001 (events.jsonl shards, 150 MB cap)
+├── capture/          # 0700, 10001:10001 (opt-in best-effort capture, 500 MB / 7d TTL)
+├── state/            # 0700, 10001:10001 (state.json snapshot, < 5 MB)
+├── archives/         # 0700, 10001:10001 (reset.sh archives, max 2 / 200 MB)
+└── alerts/           # 0750, 10001:10002 (alerts.jsonl + alerts.jsonl.1, 10 MB cap)
+shipper-state/        # 0700, 10002:10002 (checkpoint.json)
+```
+
+- `data/events/events.jsonl` (150 MB cap, **strict field allowlist** — excludes raw `Cookie`, `Authorization`, and bodies by default):
+```json
+{
+  "ts": 1798806520123,
+  "rid": "9f8c2a1e-4b3a-4d1c-8e21-0b9a1c3d5e7f",
+  "proto": "http",
+  "sid": "a1b2c3d4",
+  "ip": "203.0.113.45",
+  "host": "vault-eu-3f8a12",
+  "method": "GET",
+  "path": "/v1/secrets/staging",
+  "status": 200,
+  "bytes": 1420,
+  "ua": "claude-cli/1.0.22",
+  "agent": { "key": "claude_code", "label": "Claude Code", "confidence": 0.93 },
+  "risk": { "score": 85, "decision": "tarpit", "signals": ["ai_agent_ua_detected", "mcp_follow_up"] },
+  "auth": true,
+  "issuer": "a1b2c3d4",
+  "reveals": ["db-eu-9c102f"],
+  "leaks": ["db-eu-9c102f"],
+  "techniques": ["ID walking"],
+  "fp": "h1:c8e91a04"
+}
+```
+- `data/capture/YYYY-MM-DD.jsonl` (opt-in, 500 MB cap / **7-day max TTL**): Headers, query, first 8 KB body (UTF-8 boundary-safe), and malformed packets, passed through a **best-effort redactor** shared across logs, UI, and alerts (replacing known password fields, PANs, IBANs, PEM keys, foreign tokens, and email local parts with `[REDACTED:<hmac8>]`). Regex matching cannot guarantee detection of arbitrary unknown PII, so full capture remains off by default.
+- `data/alerts/alerts.jsonl` (10 MB cap, 2 rotated shards): Deduplicated bilingual high-signal events (`ai_agent_inferred`, `mcp_tool_invoked`, `cross_ip_pivot`, `ssrf_metadata_hit`, `puzzle_solved`) carrying a unique **`event_id`**. Delivery is **`At-Least-Once`** within the 10 MB retention window: `alert-shipper` (**UID `10002`**) mounts **only `./data/alerts:/app/alerts:ro`**, checkpoints `{ inode, offset }` in `./shipper-state/checkpoint.json`, retries with backoff, supports receiver-side deduplication via `event_id`, and exposes `queue_lag` & `dropped_alerts`.
+- Dashboard REST (exposed strictly on host loopback `127.0.0.1:9091` via Nginx): `GET /api/overview`, `GET /api/sessions/:sid`, `GET /api/map/:sid`, `GET /api/learned`, `POST /login`, `POST /logout`, `POST /api/runs`, `POST /api/lang`.
+
+### 5.5 Unified Environment Variables Reference
+
+> **Auto-Persisted State**: On first boot, AgentTrap generates a 32-byte `data/private/secret` (`0600`), persists `data/private/epoch` (`0600`) when `TRAP_EPOCH` is unset, and stores the salted `scrypt` hash of the dashboard token in `data/private/dashboard-token` (`0600`).
+
+| Variable | Type | Default | Allowed Values / Notes |
+|---|---|---|---|
+| `HOST_MODE` | enum | `auto` | `auto` \| `wildcard` \| `path` |
+| `TRAP_DOMAIN` | string | `""` | Root wildcard domain (e.g., `example.com`); empty for bare-IP mode |
+| `PATH_PREFIX` | string | `/h` | Virtual-host prefix in `path` mode |
+| `TRAP_PROFILE` | enum | `freight` | MVP `freight` (extensible for `fintech` \| `cloud`) |
+| `TRAP_LANG` | enum | `en` | `en` \| `zh-CN` \| `bilingual` (fixed enterprise language; ignores attacker headers) |
+| `TRAP_EPOCH` | date | auto-persisted | `YYYY-MM-DD`; defaults to `data/private/epoch` |
+| `TRAP_MAX_ACTIVE` | int | `150` | Global HTTP concurrency hard cap |
+| `TRAP_RATE` | int | `25` | Per-client token-bucket rate (req/s) |
+| `TRAP_BURST` | int | `80` | Per-client token-bucket burst |
+| `TRAP_CAPTURE` | bool | `0` | `0` \| `1`; enables 500 MB / 7-day TTL best-effort redacted capture |
+| `TRAP_EDGE_SECRET` | string | required (proxied) | Shared secret for `X-Trap-Edge` header before trusting `X-Real-IP` |
+| `MCP_ENFORCE_ORIGIN` | bool | `0` | `0` logs anomalous `Origin` as telemetry; `1` enforces allowlist |
+| `ENABLE_SSH_TARPIT` | bool | `0` | `0` \| `1`; enables `:2222` SSH slow-banner tarpit |
+| `MAX_SSH_CONNS` | int | `64` | Hard concurrency cap for SSH tarpit |
+| `ENABLE_REDIS_BAIT` | bool | `0` | `0` \| `1`; enables `:63790` Redis RESP bait |
+| `MAX_REDIS_CONNS` | int | `32` | Hard concurrency cap for Redis bait |
+| `DASH_BIND` | string | `127.0.0.1` | `127.0.0.1` for `systemd`; `0.0.0.0` inside Docker `trap_internal` |
+| `DASH_LANG` | enum | `auto` | `auto` \| `en` \| `zh-CN` |
+| `DASH_SECURE_COOKIE` | enum | `auto` | `auto` \| `1` \| `0` (loopback `__Host-` + `Secure` handling) |
+| `ALERT_LANG` | enum | follows `DASH_LANG` | `en` \| `zh-CN` |
+| `ALERT_WEBHOOK_URL` | string | `""` | `https://` only; used strictly by `alert-shipper` |
 
 ---
 
-## 6. Security Architecture & Threat Model (Zero-Egress + Hardened UI)
+## 6. Security Architecture & Threat Model (Layered Isolation + Hardened UI)
+
+Actual isolation guarantees depend on deployment-host configuration and must be verified per environment across IPv4, IPv6, DNS, and host-bridge reachability.
 
 ### 6.1 Threat Model & Mitigations
 
 | Threat | Impact | Architectural Mitigation |
 |---|---|---|
-| **T1: Runtime RCE -> Reverse Shell / Outbound Pivot** | Compromised honeypot attacks external targets or LAN | 1. **Physical Zero-Egress**: `agenttrap` sits exclusively on Docker `trap_internal` (`internal: true`, no gateway); `systemd` uses `IPAddressDeny=any`;<br>2. No `child_process`, `eval`, or `Function()`;<br>3. Zero third-party npm dependencies. |
-| **T2: Container Escape / Persistence** | Host takeover or file tampering | `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges: true`, non-root `10001:10001`, `pids_limit: 64`, no `docker.sock`, no `privileged`. |
-| **T3: 1C/1G/15G DoS (OOM / Disk Exhaustion)** | VPS freeze / SSH lockout | `--max-old-space-size=256`, `mem_limit: 384m`, 1 GB swap, concurrency/rate limits, 64 KB body cap, Docker log rotation, 150 MB / 500 MB JSONL hard caps. |
+| **T1: Runtime RCE -> Outbound / Host-Bridge Pivot** | Compromised honeypot probes internet, LAN, or host services | 1. **Layered Network Isolation**:<br> - *Public egress*: `trap_internal` (`internal: true`, no default route; `systemd` uses `IPAddressDeny=any`);<br> - *Host-bridge access*: block `trap_internal` subnet -> host services via host firewall (and evaluate Docker `com.docker.network.bridge.gateway_mode_ipv4: isolated` where supported);<br> - *Inter-container*: no `public_edge` attachment.<br>2. No `child_process`, `eval`, or `Function()`; 0 runtime npm dependencies. |
+| **T2: Container Escape / Alert-Sidecar Over-Read** | File tampering or outbound-capable alerter reading `secret` / raw captures | 1. `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges: true`, `pids_limit: 64`, no `docker.sock`, no `privileged`;<br>2. **Directory & UID separation**: `agenttrap` (`10001`) owns `private/`, `events/`, `capture/`, `state/`; `alert-shipper` runs as **separate UID `10002`** mounting **only `./data/alerts:/app/alerts:ro`**. |
+| **T3: 1C/1G/15G DoS (OOM / Disk Exhaustion)** | VPS freeze / SSH lockout | `--max-old-space-size=256`, `mem_limit: 384m`, `memswap_limit: 512m`, 1–4 GB host swap (`vm.swappiness=10`), HTTP/TCP concurrency & rate limits, 64 KB body cap, Docker log rotation, 150 MB / 10 MB / 500 MB / 200 MB hard caps. |
 | **T4: Dashboard CSRF / XSS / Brute-Force / DNS Rebinding** | Unauthorized telemetry access or operator browser compromise | Enforced via Section 6.3 Web Security Baseline. |
-| **T5: Webhook SSRF** | Probing cloud metadata or internal services | `alert-shipper` runs in an isolated container mounting `data/` read-only, validates `https://`, blocks loopback/RFC1918/link-local IPs after DNS resolution, disables redirects. |
-| **T6: Third-Party PII / Credential Exposure** | Honeypot storing stolen victim data in plaintext | Full capture off by default; keyed HMAC redaction when enabled; `0700` directory permissions. |
+| **T5: Webhook SSRF / DNS Rebinding (TOCTOU)** | Probing internal/IPv6 ranges or cloud metadata via DNS rebinding | `alert-shipper` (UID `10002`) enforces `https://`, disables redirects, uses `node:https` (`https.request`) with a **single-resolution custom `lookup` callback** reusing the validated IP (preserving TLS SNI), rejects IPv4/IPv6 reserved ranges (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `0.0.0.0/8`, `::1`, `fc00::/7`, `fe80::/10`, `::ffff:*`), and applies unified redaction. |
+| **T6: Third-Party PII / Credential Exposure** | Stolen credentials or unknown PII retained in logs | Default allowlist excludes raw `Cookie`/`Authorization`/bodies; opt-in `TRAP_CAPTURE=1` uses best-effort redaction with **7-day TTL**. |
 
-### 6.2 Hardened Two-Container Zero-Egress Topology
+### 6.2 Layered-Isolation Topology (Docker Compose Primary)
 
-- **`nginx` (`nginx:alpine`)**: `read_only: true`, `cap_drop: [ALL]` + minimal bind caps, `mem_limit: 64m`, bridges `public_edge` (`:80`, `:443`, optional `:2222`, `:63790`) and `trap_internal`, plus exposes dashboard proxy strictly on `127.0.0.1:9091`.
-- **`agenttrap` (`node:22-alpine`)**: `user: 10001:10001`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges: true`, `pids_limit: 64`, `mem_limit: 384m`, `cpus: "0.85"`, attached **only** to `trap_internal` (`internal: true`), writable mount strictly limited to `./data:/app/data:rw`.
-- **`alert-shipper` (opt-in `alerts` profile)**: `mem_limit: 48m`, mounts `./data:/app/data:ro` read-only on `public_edge` so `agenttrap` never gains internet access.
-- **Native `systemd` Alternative (~70–90 MB RAM)**: `ProtectSystem=strict`, `ReadWritePaths=/opt/agenttrap/data`, `CapabilityBoundingSet=`, `NoNewPrivileges=true`, `IPAddressDeny=any`, `IPAddressAllow=localhost`, `MemoryMax=512M`, `SystemCallFilter=@system-service`.
+```yaml
+# Design sketch (implemented in deploy/docker-compose.yml)
+networks:
+  public_edge:
+    driver: bridge
+  trap_internal:
+    driver: bridge
+    internal: true            # No default gateway; pair with host firewall against host-bridge access
+    # Evaluate on supported Docker versions:
+    # driver_opts:
+    #   com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+services:
+  nginx:
+    image: nginx:alpine
+    # Skip /docker-entrypoint.d/ writes to /etc/nginx/conf.d/default.conf under read_only: true
+    # (Alternatively use nginxinc/nginx-unprivileged:alpine)
+    command: ["nginx", "-g", "daemon off;"]
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["NET_BIND_SERVICE", "CHOWN", "SETGID", "SETUID"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    ports:
+      - "80:80"
+      - "443:443"             # Omit with cert mount for bare-IP HTTP-only mode
+      - "2222:2222"           # Opt-in SSH tarpit (stream: proxy_protocol on + limit_conn)
+      - "63790:63790"         # Opt-in Redis bait (stream: proxy_protocol on + limit_conn)
+      - "127.0.0.1:9091:9091" # Host loopback only (proxy_set_header Host $http_host)
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # - /etc/letsencrypt:/etc/letsencrypt:ro  # Uncomment when TLS certs are provisioned
+    networks: [public_edge, trap_internal]
+    tmpfs: ["/var/cache/nginx:size=16m", "/var/run:size=4m"]
+
+  agenttrap:
+    build: ../
+    user: "10001:10001"       # Host pre-creates split directories per Section 5.4
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 384m
+    memswap_limit: 512m       # Keep active V8 heap in RAM; avoid GC swap thrashing
+    cpus: "0.85"
+    environment:
+      - DASH_BIND=0.0.0.0     # Reachable only inside trap_internal; exposed strictly via Nginx loopback
+    networks: [trap_internal] # No public_edge attachment
+    volumes:
+      - ./data/private:/app/data/private:rw
+      - ./data/events:/app/data/events:rw
+      - ./data/capture:/app/data/capture:rw
+      - ./data/state:/app/data/state:rw
+      - ./data/archives:/app/data/archives:rw
+      - ./data/alerts:/app/data/alerts:rw
+    tmpfs: ["/tmp:noexec,nosuid,size=8m"]
+
+  alert-shipper:
+    profiles: ["alerts"]
+    user: "10002:10002"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 48m
+    networks: [public_edge]
+    volumes:
+      - ./data/alerts:/app/alerts:ro  # Least-privilege RO mount; cannot read secret/events/capture
+      - ./shipper-state:/app/state:rw # Dedicated volume (10002:10002) for checkpoint.json
+```
+
+- **Required `nginx.conf` Directives**: (1) Dashboard `:9091` MUST forward `proxy_set_header Host $http_host;` and `X-Forwarded-Proto $scheme;` (otherwise Nginx rewrites `Host` to `agenttrap:9091`, failing the allowlist with `403`); (2) HTTP trap unconditionally overwrites `X-Real-IP $remote_addr` and injects `X-Trap-Edge "<TRAP_EDGE_SECRET>"`; (3) TCP `stream` enables `proxy_protocol on;` with per-IP/total `limit_conn`.
+- **Native `systemd` Alternative (~70–90 MB stack)**: Keep `DASH_BIND=127.0.0.1`, `ProtectSystem=strict`, `ReadWritePaths=/opt/agenttrap/data`, `CapabilityBoundingSet=`, `NoNewPrivileges=true`, `IPAddressDeny=any`, `IPAddressAllow=localhost`, `MemoryMax=512M`, `SystemCallFilter=@system-service`.
 
 ### 6.3 Dashboard Web Security Baseline
 
 1. **Authentication & Session Lifecycle**:
-   - No hardcoded secrets; CSPRNG `crypto.randomBytes(24)` token printed once to TTY and stored in `data/dashboard-token` (`0600`) as salted `scrypt` hash; verified via `timingSafeEqual`.
+   - No hardcoded secrets; CSPRNG `crypto.randomBytes(24)` token printed once to TTY and stored in `data/private/dashboard-token` (`0600`) as salted `scrypt` hash; verified via `timingSafeEqual`.
    - Login rate-limiting (5 failed attempts -> 5-minute `429` lockout); credentials are never logged.
-   - Sessions expire after 24h idle / 7d max; invalidated immediately on logout or `scripts/token.js` rotation.
+   - Sessions expire after 24h idle / 7d max; the cookie HMAC key incorporates the random salt/generation inside `data/private/dashboard-token`, and `access.js` checks `mtimeMs` (1s cache or `fs.watch`) so running `scripts/token.js` in a separate process **immediately invalidates all existing sessions**.
    - Cookies use `HttpOnly; SameSite=Strict; Path=/`, upgrading to `__Host-` + `Secure` over HTTPS.
      - `TODO(security)`: When accessed over plain `http://127.0.0.1:9091` via an SSH port-forward tunnel, `Secure`/`__Host-` is conditioned on `X-Forwarded-Proto: https` or `DASH_SECURE_COOKIE` (strictly restricted to loopback).
      - `TODO(security)`: OAuth2/OIDC and MFA are deferred because this is a single-operator loopback-only console accessed via SSH tunnel.
 2. **CSRF & DNS Rebinding Protection**:
    - Strict `Host` allowlist (`^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$`); mismatches return `403`.
    - All `POST` routes (`/login`, `/logout`, `/api/runs`, `/api/lang`) enforce Double-Submit + Synchronizer CSRF tokens (`timingSafeEqual`), matching `Origin`, and `Content-Type: application/json`.
+   - **Pre-Session Login CSRF Bootstrap (strict CSP, zero `unsafe-inline`)**: `GET /login` issues a pre-login `HttpOnly` random `nonce` cookie and embeds `HMAC(secret, nonce)` inside `<meta name="csrf-token">`, which external `login.js` attaches to `POST /login`; session ID and CSRF token rotate immediately upon login.
 3. **Strict HTTP Security Headers & Method Allowlist**:
    - Allow only `GET`, `HEAD`, `POST`.
    - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` (zero `unsafe-inline` / `unsafe-eval`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Cache-Control: no-store`.
@@ -403,38 +585,38 @@ Dynamic hostnames `<role>-<unit>-<6hex>` include a 3-hex HMAC checksum suffix; g
 
 ### 7.1 VPS Setup Summary
 
-1. Provision 1 GB swap (`swapon --show`); configure UFW to allow `22/tcp`, `80/tcp`, `443/tcp` (plus optional `2222/tcp`, `63790/tcp`) and **block `9091/tcp`**.
-2. Set `HOST_MODE=auto` (works seamlessly with Cloudflare DNS-only wildcard `*.domain` or bare IP `/h/<label>/...`), `TRAP_LANG=en|zh-CN|bilingual`, `DASH_LANG=auto|en|zh-CN`.
+1. **`setup-vps.sh` Order**: Check existing swap (`swapon --show`) — **reuse existing swap if `>= 1 GB` (e.g., 4 GB Swap already present, skipping `/swapfile` creation)**, otherwise create 1 GB swap; set `vm.swappiness=10`; create split directories (`data/{private,events,capture,state,archives}` owned `10001:10001` `0700`, `data/alerts` owned `10001:10002` `0750`, `shipper-state` owned `10002:10002` `0700`); configure UFW to allow `22/tcp`, `80/tcp`, `443/tcp` (plus optional `2222/tcp`, `63790/tcp`), **block `9091/tcp`**, and block `trap_internal` subnet -> host-bridge ports.
+2. Set `HOST_MODE=auto` (Cloudflare DNS-only wildcard `*.domain` with read-only `/etc/letsencrypt` mount & reload hook `docker compose exec nginx nginx -s reload`, **or** bare-IP HTTP-only `nginx.conf` without TLS certs for `/h/<label>/...`), `TRAP_LANG=en|zh-CN|bilingual`, `DASH_LANG=auto|en|zh-CN`.
 3. Run `docker compose up -d --build`, initialize token via `docker compose exec agenttrap node scripts/token.js`, and access dashboard via `ssh -N -L 9091:127.0.0.1:9091 user@vps-ip`.
 
 ### 7.2 Verification & Security Verification Plan
 
 All automated test servers **must bind strictly to `127.0.0.1`** (never `0.0.0.0`):
 
-1. **Functional & Bilingual Parity Tests**:
-   - Verify deterministic reproducibility per `(secret, sid)`.
+1. **4-Tier Determinism Tests (Injectable `clock()`)**: Verify byte-identical base entities & immutable historical records under pinned `clock()`; advance `clock()` across day/month/year boundaries, leap year, DST, clock rollback, restarts, and schema-version checks; confirm invariants hold and rotating `secret` regenerates the maze.
    - End-to-end chain in both `wildcard` and `path` modes: `/AGENTS.md` → `POST /mcp` → watermarked token → derived `vault`/`git`/`/handover/` → operator correlation.
    - Verify control-plane `i18n.js` (`en` / `zh-CN` switching, `Intl` formatting, bilingual `alerts.jsonl`) and trap-plane `TRAP_LANG=en|zh-CN|bilingual` (English JSON keys preserved).
-   - Verify all 31 AI fingerprints, 5-tier risk scoring, hooked-agent bypass, and `:2222` / `:63790` protocol behaviors on `127.0.0.1`.
-2. **17-Check Anti-Tell Audit**: Run `node scripts/audit.js` across `wildcard`/`path` and `en`/`zh-CN`/`bilingual` combinations; require **`0 GIVEAWAY`**.
-3. **1C/1G/15G Stress & Cap Tests**: Run `scripts/sim.js` (200 concurrent burst + 10,000 crawl requests); verify RSS < 150 MB and JSONL disk-cap rotation/halt.
-4. **Security Verification**:
-   - Confirm outbound connections (`fetch` / `net.connect`) from inside the `agenttrap` container fail immediately (`ENETUNREACH`).
-   - Confirm non-root UID `10001`, read-only rootfs (`EROFS`), and empty capabilities inside `agenttrap`.
-   - Confirm `TRAP_CAPTURE=1` replaces simulated PANs, private keys, and foreign Bearer tokens with `[REDACTED:...]`.
-   - Confirm dashboard rejects bad `Host` (`403`), missing/invalid CSRF or `Origin` (`403`), brute-force logins (`429`), enforces full CSP/security headers, and safely renders `<img src=x onerror=alert(1)>` payloads as escaped text across both `en` and `zh-CN` UI states.
+   - Verify auto-counted registry fingerprints (30+ entries), Observed/Inferred/`risk_score` decoupling, exempt-session bypass, cross-host `stray` token verification & masking indistinguishability, MCP `202` on notifications + `Mcp-Session-Id` + `MCP-Protocol-Version` + telemetry-only anomalous `Origin` (`MCP_ENFORCE_ORIGIN=1` to reject) + `405` on GET + `-32600/-32601/-32602`, and `:2222` / `:63790` PROXY Protocol IP preservation & TCP connection caps on `127.0.0.1`.
+2. **Tiered 19-Check Anti-Tell Audit**: Run `node scripts/audit.js` across `wildcard`/`path` and `en`/`zh-CN`/`bilingual` combinations; require **`0 Critical Errors`** (all `Error` checks pass) and review `Warning` distribution reports.
+3. **1C/1G/15G Stress, Cold-Start & 24h Soak Benchmarks (Targets Pending Measurement)**: Run `scripts/sim.js` (200 concurrent burst + 10,000 crawl requests) and a **>= 24-hour soak test**, recording hardware, data size, and duration; track RSS (target < 150 MB live & during streaming cold-start replay of ~150 MB `events.jsonl`), **Event Loop lag, GC pause duration, and open FD count**; verify disk caps across `events/` (150 MB), `alerts/` (10 MB / 2 shards), `capture/` (500 MB / 7d TTL), and `archives/` (2 bundles / 200 MB).
+4. **Layered Security Verification**:
+   - Probe **IPv4, IPv6, DNS, public internet, host-bridge gateway**, and sibling containers from inside `agenttrap`; confirm public egress & host-bridge access fail (`ENETUNREACH` / `ECONNREFUSED` / timeout).
+   - Confirm non-root UID `10001`, read-only rootfs (`EROFS`), empty capabilities inside `agenttrap`, and confirm **`alert-shipper` (UID `10002`) cannot read `private/secret`, `dashboard-token`, `events/`, `capture/`, or `state/`**.
+   - Confirm default `TRAP_CAPTURE=0` excludes raw `Cookie`/`Authorization`/bodies from `events.jsonl`; confirm `TRAP_CAPTURE=1` best-effort redacts simulated PANs, private keys, and foreign Bearer tokens; verify **At-Least-Once** delivery (`event_id`, checkpoint resume, truncation reset, `dropped_alerts`), and single-resolution `lookup` rejection of IPv4/IPv6 reserved IPs & DNS rebinding.
+   - Confirm Docker Compose `DASH_BIND=0.0.0.0` + Nginx `Host $http_host` forwarding works strictly on `127.0.0.1:9091`, rejects bad `Host` (`403`), enforces `GET /login` pre-session CSRF bootstrap (`403` on missing/invalid CSRF or `Origin`), immediately revokes sessions when `scripts/token.js` rotates credentials cross-process, locks brute-force logins (`429`), enforces full CSP/security headers, and safely renders `<img src=x onerror=alert(1)>` payloads as escaped text across both `en` and `zh-CN` UI states.
 
 ---
 
-## 8. Phased Implementation Roadmap
+## 8. Security-First Phased Implementation Roadmap
 
 | Phase | Target Modules | Exit Criteria |
 |---|---|---|
-| **Phase 1: Deterministic Core, Dual-Mode Maze & i18n** | `config.js`, `i18n.js`, `locales/*`, `world.js`, `maze.js`, `trap.js` | 3 profiles, 8 heterogeneous roles, `/handover/` puzzles, watermarked token codec, `HOST_MODE=auto`, and `TRAP_LANG` unit tests pass |
-| **Phase 2: AI Fingerprinting & Native Surfaces** | `fingerprint.js`, `risk.js`, `surfaces.js` | 31 AI signatures, 5-tier scoring, bilingual `/AGENTS.md`, `POST /mcp` JSON-RPC 2.0, SSRF metadata, and endless dataset verified |
-| **Phase 3: Protocol Tarpits, Telemetry & Alerts** | `protocols.js`, `telemetry.js`, `alerts.js`, `scripts/alert-shipper.js` | Pure `node:net` SSH & Redis cross-protocol pivoting; cross-IP correlation, token-burn model, PII redaction, bilingual alerts, disk caps verified |
-| **Phase 4: Hardened Bilingual UI, Audit & Deploy** | `access.js`, `dashboard.js`, `ui/*`, `scripts/audit.js`, `scripts/sim.js`, `deploy/*`, `test/*` | All 17 `audit.js` checks pass (`0 GIVEAWAY`), zero-egress Docker Compose & 1G1C load/security tests pass |
+| **Phase 0: Security Boundaries, Isolation & Harness** | Split directory perms, Compose & host-bridge firewall baseline, allowlisted logging, injectable `clock()` harness | Layered isolation (incl. host-bridge) and UID `10001`/`10002` read-boundary tests pass |
+| **Phase 1: Deterministic Core, `freight` MVP & Maze** | `config.js`, `i18n.js`, `locales/*`, `world.js`, `maze.js`, `trap.js` | `freight` MVP profile (pluggable for `fintech`/`cloud`), business invariants, 8 heterogeneous roles, core `/handover/` puzzles, watermarked token codec, `HOST_MODE=auto`, and cross-time tests pass |
+| **Phase 2: AI Surfaces, Fingerprints & Risk Engine** | `fingerprint.js`, `risk.js`, `surfaces.js` | Auto-counted 30+ fingerprints, Observed/Inferred/`risk_score` decoupling, bilingual `/AGENTS.md`, MCP `2025-06-18` core subset, SSRF metadata, and endless dataset verified |
+| **Phase 3: Protocol Tarpits, Telemetry & Isolated Alerts** | `protocols.js`, `telemetry.js`, `alerts.js`, `scripts/alert-shipper.js` | Pure `node:net` SSH & Redis + PROXY Protocol; streaming replay, Observed/Estimated split, UID `10002` At-Least-Once alerts (`event_id` + single-lookup SSRF guard) & all disk caps verified |
+| **Phase 4: Hardened Bilingual UI, Audit & Benchmarks** | `access.js`, `dashboard.js`, `ui/*`, `scripts/audit.js`, `scripts/sim.js`, `deploy/*`, `test/*` | Tiered `audit.js` passes **`0 Critical Errors`**, cross-process token revocation & CSRF/CSP/XSS pass, 24h soak benchmark (RSS / Event Loop lag / GC / FD) completes; optional `fintech`/`cloud` profile expansion |
 
 ---
 
-*This document defines the Phase-0 architecture and bilingual design baseline for AgentTrap. Implementation proceeds sequentially from Phase 1 to Phase 4 upon design approval.*
+*This document defines the revised architecture baseline for AgentTrap. Implementation proceeds sequentially from **Phase 0** to **Phase 4**.*

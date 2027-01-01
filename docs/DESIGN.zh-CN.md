@@ -2,9 +2,9 @@
 
 # AgentTrap 系统架构与高逼真双语设计文档
 
-> **文档状态**：设计定稿待评审（Design Ready for Review）  
-> **目标运行环境**：1 vCPU / 1 GB RAM / 15 GB Disk VPS（主推双容器零出网加固 Docker Compose，备选原生 `systemd`）  
-> **技术栈基线**：Node.js 20+ (ESM)，**零第三方运行时 npm 依赖**，预计核心代码量 ~2,800–3,800 行（约 18 个模块）
+> **文档状态**：设计修订稿（有条件通过后收口，待进入 Phase 0 实施）  
+> **目标运行环境**：1 vCPU / 1 GB RAM / 15 GB Disk VPS（主推分层隔离 Docker Compose，备选原生 `systemd`）  
+> **技术栈基线**：Node.js 20+ (ESM)，**零第三方运行时 npm 依赖**，目标核心代码量 ~4,500–6,500 行（设计目标，待实施验证；含双语语料、30+ 款多类别客户端与 AI 相关指纹、MCP 核心子集、TCP 诱饵、脱敏管道与加固面板，约 18 个核心模块）
 
 ---
 
@@ -15,7 +15,7 @@
 3. [高逼真度、双语地域拟真与反识别工程设计（核心专章）](#3-高逼真度双语地域拟真与反识别工程设计核心专章)
 4. [总体逻辑架构与模块详细设计](#4-总体逻辑架构与模块详细设计)
 5. [数据模型与协议契约](#5-数据模型与协议契约)
-6. [安全架构与威胁模型（双容器零出网 + 面板加固）](#6-安全架构与威胁模型双容器零出网--面板加固)
+6. [安全架构与威胁模型（分层隔离 + 面板加固）](#6-安全架构与威胁模型分层隔离--面板加固)
 7. [部署运维方案与验收 / 安全验证计划](#7-部署运维方案与验收--安全验证计划)
 8. [分阶段实施路线图](#8-分阶段实施路线图)
 
@@ -34,7 +34,7 @@
 | **代码规模与栈** | Python 3.11+ / FastAPI / SQLAlchemy / Paramiko / SQLite 或 PostgreSQL；**167 个 `.py` 文件，约 69,921 行代码**，仓库体积 ~44 MB | 纯 Node.js 20+ (ESM)，**0 第三方运行时依赖**；**37 个 `.js` 文件，约 5,958 行代码**，仓库体积 ~2.9 MB |
 | **硬件适配性** | 官方要求 **2 GB RAM 起步（推荐 4 GB+）**，5 GB+ 磁盘；FastAPI + 多协议监听器 + ORM 并发写入在 1G 内存上极易触发 OOM | 原生针对 **1 GB RAM VPS** 设计（`--max-old-space-size=448`、`MemoryMax=600M`、自动挂载 1 GB Swap），无数据库常驻进程 |
 | **核心诱捕哲学** | **纵深欺骗与反制**：在业务流量或蜜罐端口前设置 5 级风控，向 AI Agent 投放指令文件、MCP 工具、毒化数据集与假门面，并试图反向收编为 C2 受控节点 | **确定性无状态迷宫（Tarpit）**：用单个 32 字节 `secret` 通过 HMAC-SHA256 实时推导出整家虚构企业的 4.8 万台主机、人员、邮件、仓库与可脚本破解的弱密码谜题，不给 Shell、不给终极 Flag，持续消耗攻击者时间与 Token |
-| **AI 原生与双语能力** | **极强**：内置 **31 款 AI Agent 产品级指纹**；提供 `/AGENTS.md`、`/CLAUDE.md`、`/.cursorrules`；提供 **MCP JSON-RPC 2.0 蜜罐**、云元数据 SSRF、毒化数据集；**原生支持中英文双语控制台与诱饵模板** | **偏弱**：缺少 `/mcp`、`/AGENTS.md`、云元数据入口；UA 识别仅 ~20 条基础正则；**控制面板仅英文**，诱捕语料主要为英文（外加可选土耳其语小片区） |
+| **AI 原生与双语能力** | **极强**：内置 **30+ 款多类别客户端与 AI 相关指纹**（精确数量以代码指纹库自动统计为准）；提供 `/AGENTS.md`、`/CLAUDE.md`、`/.cursorrules`；提供 **MCP JSON-RPC 2.0 蜜罐**、云元数据 SSRF、毒化数据集；**原生支持中英文双语控制台与诱饵模板** | **偏弱**：缺少 `/mcp`、`/AGENTS.md`、云元数据入口；UA 识别仅 ~20 条基础正则；**控制面板仅英文**，诱捕语料主要为英文（外加可选土耳其语小片区） |
 | **防穿帮与逼真度** | 提供 7 套样式独立的诱饵 Web 应用（`lure_pages.py`）和多种热门组件门面，强调可见提示而非 `display:none`；但缺少跨系统一致性的自动化防穿帮检测 | **行业标杆级细节**：`variety.js` 实现跨子系统同一工号同名同邮箱、异构 Token 前缀与 Cookie、非整百数据量、真实时间分布持续增长；内置 16 项 `suspect.js` 自动化防穿帮巡检 |
 | **部署与网络限制** | 支持单域名/IP，但重度耦合全套管理平台、WAF/SOC 联动、3D 大屏 | **强依赖泛域名 `*.domain`**（纯 IP 场景仅能触发根站与猜测路径），且无异步 Webhook 告警 |
 
@@ -44,14 +44,14 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
 
 | 类别 | 纳入整合的核心能力 | 来源 | 明确裁剪（不引入） |
 |---|---|---|---|
-| **确定性迷宫内核** | 单 `secret` HMAC 派生无限主机（8 类核心企业服务）、人员花名册、跨服务一致实体、`/handover/` 算力消耗谜题 | Trapman | 过于冗杂的 13 类分支；将企业画像收敛为 3 套高仿真模板（`freight` 跨境物流 / `fintech` 支付结算 / `cloud` 云基础设施） |
+| **确定性迷宫内核** | 单 `secret` HMAC 派生无限主机（8 类核心企业服务）、人员花名册、跨服务一致实体与业务不变量、核心 `/handover/` 算力消耗谜题 | Trapman | 过于冗杂的 13 类分支；MVP 阶段先打穿单个 **`freight`（跨境物流）** 画像，预留扩展接口供后续增加 `fintech` / `cloud` |
 | **双模路由引擎** | 新增 **`HOST_MODE=auto \| wildcard \| path`**：有泛域名走 `<label>.<domain>`；纯 IP / 单域名自动无缝切换为 `/h/<label>/...` 路径虚拟主机 | **AgentTrap 创新** | — |
 | **中英文双语架构** | **双平面双语**：① **控制面 i18n**（面板 / 告警 / CLI 支持 `en` / `zh-CN` 实时切换）；② **诱捕面地域拟真**（`TRAP_LANG=en\|zh-CN\|bilingual`，按区域生成地道中文/英文或跨国双语企业生态） | AgentCapture 理念 + Trapman 区域语料思想 | 笨重的服务端全量 Jinja/DB 多语言渲染引擎 |
-| **AI 原生诱捕面** | 31 款 AI Agent 产品指纹；`/AGENTS.md`、`/CLAUDE.md`、`/.cursorrules`；**MCP JSON-RPC 2.0 蜜罐（`POST /mcp`）**；AWS/GCP 云元数据 SSRF；`/.env`、`/actuator/env`；无限分页毒化数据集 `/portal/api/dataset` | AgentCapture（并彻底打通 Trapman 迷宫） | 主动反制 C2 / Beacon 下发 / MSF 面板；本地 Ollama LLM 动态生成（1C1G 跑不动）；整站克隆；O2OA/用友/致远等重型 Web 门面 |
-| **风控与软防火墙** | 5 级风险评分（载荷特征 + 速率 + 金丝雀回显）；行为诊断（思考停顿 + 跟进线索）；**软放行策略**：盲扫爆破触发临时 403/延迟，**已上钩的 AI Agent 永远放行深入迷宫** | 两者融合 | 10 家外部 WAF API 对接、SOC Bridge、Zeek/Suricata 内网采集 |
-| **跨 IP 关联与成本核算** | 水印 Token 跨 IP 归因、Session Cookie 串联、Callback 地址关联、LLM 上下文窗口叠加 Token 与美元消耗估算 | Trapman + AgentCapture | 3D WebGL 态势大屏、多节点集群管理 |
+| **AI 原生诱捕面** | 30+ 款多类别客户端与 AI 相关指纹（精确数量以代码指纹库自动统计为准）；`/AGENTS.md`、`/CLAUDE.md`、`/.cursorrules`；**兼容 MCP Streamable HTTP (`2025-06-18`) 核心子集（`POST /mcp`）**；AWS/GCP 云元数据 SSRF；`/.env`、`/actuator/env`；无限分页毒化数据集 `/portal/api/dataset` | AgentCapture（并彻底打通 Trapman 迷宫） | 主动反制 C2 / Beacon 下发 / MSF 面板；本地 Ollama LLM 动态生成（1C1G 跑不动）；整站克隆；O2OA/用友/致远等重型 Web 门面 |
+| **风控与软防火墙** | 5 级风险评分（载荷特征 + 速率 + 金丝雀回显）；观测/推断分离的行为遥测；**软放行策略**：盲扫爆破触发临时 403/延迟，已命中豁免条件的会话放行深入迷宫 | 两者融合 | 10 家外部 WAF API 对接、SOC Bridge、Zeek/Suricata 内网采集 |
+| **跨 IP 关联与成本核算** | 水印 Token 跨 IP 归因、Session Cookie 串联、Callback 地址关联、直接观测指标 + 假设模型下的理论 Token/美元区间估算 | Trapman + AgentCapture | 3D WebGL 态势大屏、多节点集群管理 |
 | **轻量 TCP 协议诱捕** | 可选纯 `node:net` 模块：**SSH 慢速拖延（`:2222`）** + **Redis RESP 诱饵（`:63790`，键值对直接吐出带水印 HTTP 迷宫入口）** | **AgentTrap 创新** | Paramiko 全功能交互 Shell、MySQL/FTP/SMB/Modbus/Telnet、恶意样本隔离库 |
-| **运行与安全隔离** | 双容器零出网 Docker Compose（`internal: true`）+ 解耦 `alert-shipper` + 本地 Loopback 加固面板 + 17 项 `audit.js` 防穿帮自检 | Trapman + 安全基线加固 | SQLite / PostgreSQL 常驻进程 |
+| **运行与安全隔离** | 分层隔离 Docker Compose（`internal: true` + 宿主机网桥访问控制）+ 独立目录/UID `alert-shipper` + 本地 Loopback 加固面板 + 分级 19 项 `audit.js`（`0 Critical Errors`） | Trapman + 安全基线加固 | SQLite / PostgreSQL 常驻进程 |
 
 ---
 
@@ -59,18 +59,23 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
 
 在 1 核 1 GB 内存、15 GB 磁盘的 VPS 上，稳定性高于一切。系统必须防止高并发扫描、恶意超大请求体或长期运行日志撑爆内存与磁盘。
 
-### 2.1 内存预算（1 GB RAM + 1 GB Swap）
+### 2.1 内存预算（1 GB RAM + 1–4 GB Swap）
 
 | 部署模式 | 组件与限制配置 | 静默期 RSS | 峰值上限（Hard Cap） | 剩余可用内存 |
 |---|---|---|---|---|
-| **主推：双容器加固 Docker Compose** | `dockerd` + `containerd` 守护进程 | ~85 MB | ~110 MB | — |
+| **主推：双容器加固 Docker Compose** | 宿主机 OS 基线（Linux 内核 + `systemd` + `sshd` + `journald`） | ~150–250 MB | ~250 MB | — |
+| | `dockerd` + `containerd` 守护进程 | ~85 MB | ~110 MB | — |
 | | 容器 1：`nginx:alpine`（`mem_limit: 64m`） | ~12 MB | 64 MB | — |
-| | 容器 2：`agenttrap`（`node:22-alpine`，`--max-old-space-size=256`，`mem_limit: 384m`） | ~50 MB | 384 MB | — |
+| | 容器 2：`agenttrap`（`node:22-alpine`，`--max-old-space-size=256`，`mem_limit: 384m`，`memswap_limit: 512m`） | ~50 MB | 384 MB | — |
 | | 容器 3（可选）：`alert-shipper`（仅启用 Webhook 时运行，`mem_limit: 48m`） | ~15 MB | 48 MB | — |
-| | **Docker Compose 合计** | **~162 MB** | **~606 MB** | **~400 MB + 1 GB Swap 缓冲** |
-| **备选：原生 `systemd` 加固** | 宿主机 `nginx` + `agenttrap`（`--max-old-space-size=320`，`MemoryMax=512M`） | **~70 MB** | **~576 MB** | **~450 MB + 1 GB Swap 缓冲** |
+| | **默认双容器合计（不含 OS 与可选告警容器）** | **~147 MB** | **~558 MB** | — |
+| | **开启可选告警容器合计（不含 OS 基线）** | **~162 MB** | **~606 MB** | — |
+| | **整机实际估算（含 OS 基线，默认 / 含告警）** | **~297–397 MB / ~312–412 MB** | **~808 MB / ~856 MB** | **保守规划预算 ~350–450 MB，余量 + 1–4 GB Swap 缓冲** |
+| **备选：原生 `systemd` 加固** | 宿主机 `nginx` + `agenttrap`（`--max-old-space-size=320`，`MemoryMax=512M`） | **服务 ~70 MB / 整机 ~220–340 MB** | **~576 MB（含 OS ~826 MB）** | **~200 MB 物理余量 + 1–4 GB Swap 缓冲** |
 
-**进程内数据结构硬上限（防止慢速内存泄漏）：**
+> **Swap 防抖动策略（Thrashing Prevention）**：当 VPS 已配备 **4 GB Swap** 时，可**大幅缓解** `docker compose --build` 阶段 BuildKit 的峰值内存压力（但不应视作绝对消除 OOM 的保证）；同时 V8 GC 若频繁跨 Swap 换页仍会在 1 vCPU 下产生秒级停顿。因此 `agenttrap` 容器强制配置 `mem_limit: 384m` + `memswap_limit: 512m`，并建议宿主机设置 `vm.swappiness=10`，确保热数据尽量留在物理内存中，Swap 仅作构建与极端突发的安全垫。
+
+**进程内数据结构硬上限与冷启动回放规则（防止慢速内存泄漏与重启 OOM）：**
 - 活跃会话表 `sessions`：LRU 上限 `3,000` 个会话（超出按最久未访问淘汰并同步扣减全局计数器）。
 - 每会话记录的主机集合 `hosts`：单会话上限 `1,500` 台；全局跨会话主机节点上限 `30,000` 台，触发 `makeRoom()` 优先清理“仅被提及未实际访问”的幽灵主机。
 - 每会话最近请求环缓冲 `recent`：上限 `80` 条，全局上限 `20,000` 条。
@@ -78,15 +83,17 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
 - MCP 客户端指纹缓存 `mcpClients`：上限 `256` 条，仅作首次工具注册时的 `clientInfo` 补充。
 - 谜题 PBKDF2 派生密钥缓存 `slowKeys`：LRU 上限 `1,000` 条（防止 CPU 重复计算，同时封顶内存）。
 - 双语静态词典（`locales/en.js`、`locales/zh-CN.js`）：纯冻结只读对象，启动一次性加载，常驻内存 **< 200 KB**。
+- **冷启动流式回放规则**：重启时 `telemetry.js` **严禁将最高 150 MB 的 `data/events/events.jsonl` 全量 `readFile` 读入内存**，必须通过 `fs.createReadStream` + `readline` 逐行流式回放（或定期落盘精简 `data/state/state.json` 快照 + 仅回放尾部增量分片），且回放过程严格复用上述有界 LRU 上限。
 
 ### 2.2 CPU 算力预算（1 vCPU）
 
-1. **零数据库、零 ORM、零 LLM 推理**：所有页面、API、凭据与谜题均为纯内存 HMAC-SHA256 与模板拼接，单次请求 CPU 耗时 **< 1.5 ms**（P99）。
+1. **零数据库、零 ORM、零 LLM 推理**：所有页面、API、凭据与谜题均为纯内存 HMAC-SHA256 与模板拼接，**设计目标为单次请求 CPU 耗时 P99 < 1.5 ms（待基准压测验证）**。
 2. **准入流控防打满**：
-   - 全局并发上限 `TRAP_MAX_ACTIVE=150`，单 IP（或 IPv6 `/64`）最大并发 `30`，超出直接返回标准 Nginx 风格 `429` / `503` 文本，不进入路由与派生计算。
+   - HTTP 全局并发上限 `TRAP_MAX_ACTIVE=150`，单 IP（或 IPv6 `/64`）最大并发 `30`，超出直接返回标准 Nginx 风格 `429` / `503` 文本，不进入路由与派生计算。
+   - TCP 独立并发上限：`MAX_SSH_CONNS=64`（`:2222`）、`MAX_REDIS_CONNS=32`（`:63790`），避免慢速长连接挤占 HTTP 迷宫与运维面板配额。
    - 单客户端令牌桶：`TRAP_RATE=25 req/s`，`TRAP_BURST=80`。高频突发丢弃的请求每分钟合并记为 1 条带 `more` 计数的汇总事件，**不写逐条磁盘日志**。
 3. **请求体严格截断**：HTTP 请求体读取上限 `64 KB`（`MAX_BODY = 65536`），超出立即暂停流并返回 `413 Request Entity Too Large`；TCP 协议单包/单连接总读取严格限流。
-4. **耗时密码学卸载**：对于 `/handover/` 中需要高成本派生的不可破解 bcrypt 密文，**不在运行时执行真实 bcrypt 运算**，而是直接通过 HMAC 派生格式完全合法的 `$2b$12$<53位base64>` 字符串；对于可破解的 AES-256-CBC 6 位 PIN 笔记或旧钱包，PBKDF2 仅在首次命中且缓存未命中时计算一次。
+4. **耗时密码学卸载与异步信号量**：对于 `/handover/` 中需要高成本派生的不可破解 bcrypt 密文，**不在运行时执行真实 bcrypt 运算**，而是直接通过 HMAC 派生格式完全合法的 `$2b$12$<53位base64>` 字符串；对于可破解的 AES-256-CBC 6 位 PIN 笔记或旧钱包，**严禁使用同步 `crypto.pbkdf2Sync`**，一律采用异步 `crypto.pbkdf2` 并配并发信号量（最大 4 个并发派生），且不可变加密体按 `(host)` 而非 `(host, sid)` 缓存于 `slowKeys`，防止击穿缓存阻塞单线程 Event Loop。
 
 ### 2.3 磁盘预算（15 GB Disk）
 
@@ -94,12 +101,16 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
 |---|---|---|
 | 基础系统 + Docker 运行时 | ~2.5–3.5 GB | Debian/Ubuntu 精简底座 |
 | 容器镜像（`nginx:alpine` + `node:22-alpine`） | ~160–180 MB | 禁止引入编译工具链与多余包 |
-| AgentTrap 源码（含双语词典与文档） | **< 700 KB** | 零 `node_modules` |
+| AgentTrap 源码（含双语词典与文档） | **< 1 MB** | 零 `node_modules` |
 | Docker 容器控制台日志 | **最大 60 MB** | Compose 强制 `json-file`：`max-size: "10m"`, `max-file: "3"`（双容器上限 60 MB） |
-| `data/events.jsonl`（按天滚动） | **硬上限 150 MB** | 达上限后自动删除最旧日期分片或停止写入并在面板提示 |
-| `data/capture/YYYY-MM-DD.jsonl`（可选抓包） | **硬上限 500 MB** | 默认关闭（`TRAP_CAPTURE=0`）；开启时仅保留最近 N 天/500 MB，自动清理最旧文件 |
-| 1 GB Swap 文件（如启用） | 1.0 GB | 宿主机 `/swapfile` |
-| **总计长期占用** | **~4.5–5.3 GB** | **15 GB 磁盘留存 60%+ 富余空间** |
+| `data/events/events.jsonl`（按天滚动） | **硬上限 150 MB** | 达上限后自动删除最旧日期分片或停止写入并在面板提示 |
+| `data/alerts/alerts.jsonl`（告警队列） | **硬上限 10 MB** | 滚动保留 2 个分片（`alerts.jsonl` + `alerts.jsonl.1`），触发轮转时 `alert-shipper` 感知 inode/截断 |
+| `data/capture/YYYY-MM-DD.jsonl`（可选抓包） | **硬上限 500 MB** | 默认关闭（`TRAP_CAPTURE=0`）；开启时**最大留存 7 天**且封顶 500 MB，自动清理最旧文件 |
+| `data/state/`（精简快照） | **< 5 MB** | 仅存有界聚合元数据 |
+| `data/archives/`（`reset.sh` 归档） | **硬上限 200 MB** | 最多保留最近 **2 份**归档，超出自动清理最旧包 |
+| `shipper-state/`（消费位点） | **< 1 MB** | 仅存 `checkpoint.json`（`{ inode, offset }`） |
+| 1–4 GB Swap 文件 | 1.0–4.0 GB | **自动复用宿主机已有 Swap**（如已存在 ≥ 1 GB Swap，如 4 GB，则跳过新建 `/swapfile`） |
+| **总计长期占用** | **~4.7–8.6 GB** | **15 GB 磁盘留存 ~6.4–10 GB 富余空间（建议定期执行 `docker builder prune` 清理构建缓存）** |
 
 ---
 
@@ -136,20 +147,37 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
 1. **跨服务统一人员花名册（Roster Consistency）**：
    - 在同一个业务单元 `unit` 内，编号 `#N` 的员工在 **SSO 用户目录、Git Commit 作者、内部邮件收发人、API Document Owner、On-call 值班表、MCP 工具返回** 中，永远是完全相同的姓名、登录名（支持 `.` / `_` / `-` 差异化连接符）、邮箱与所属团队（`Platform`、`Treasury`、`Data`、`Risk`、`People` 等）。
    - 团队与权限挂钩：只有 `Platform` / `Data` 团队成员才会出现在基础设施维护邮件、`TODO` 注释和 SSH 运维记录中；`Treasury` / `Finance` 成员才会出现在支付/结算审批流中。
-2. **非整数倍与幂律/对数正态分布**：
-   - 列表总数拒绝 `100`、`500`、`1000` 等人为整十整百数字，全部采用非整定派生数（如 `total: 284,719`、`173` 篇新闻、`38` 条待办）。
-   - 金额、文件大小、响应长度采用对数正态分布；客户付款账户符合真实地理映射与长尾集中度。
-3. **动态演进时间线（永不冻结的历史感）**：
-   - 引入 `TRAP_EPOCH`（默认部署当日），在 `TRAP_EPOCH` 之前的历史记录（邮件、提交、构建、流水）严格固定不变；在 `TRAP_EPOCH` 之后，系统根据真实运行时间 `now` 按**工作日/作息时间概率分布**确定性递增少量新记录，确保攻击者看到“今天上午刚有一笔构建或邮件”，而不是“半年前就死掉的僵尸环境”。
-4. **严格的 404 边界与栈匹配原则**：
+2. **合成业务数据不变量（`freight` MVP 优先，零数据库开销）**：
+   - 除了实体身份一致外，在 `world.js` 的确定性派生顺序上强制约束业务事实间的逻辑自洽（以下不变量由单元测试与 `audit.js` Error 级门禁强制验证）：
+
+| 业务对象 | 强制不变量约束（Derivation Invariants） |
+|---|---|
+| **员工（Employee）** | `hire_date <=` 其创建的任何 Commit、工单、邮件或订单日期 |
+| **订单（Order）** | `created_at <= shipped_at <= delivered_at`（先派生创建时间，再叠加正增量） |
+| **运单（Waybill / Shipment）** | 状态为 `cancelled` 的运单不得同时包含活跃 `in_transit` 节点记录 |
+| **发票（Invoice）** | `invoice.total === sum(line_items)`，且 `currency` 与明细严格一致 |
+| **付款/退款（Payment / Refund）** | 累计 `refund_amount <= paid_amount` |
+| **部门（Department）** | 已撤销/归档部门仅在撤销日期之前产生新记录，历史记录保持归属追溯关系 |
+| **汇总报表（Reports）** | 同一筛选口径下的汇总计数与明细列表条数严格一致 |
+
+3. **可配置仿真默认分布（Configurable Simulation Defaults）**：
+   - *以下数值属于人工设定的可配置仿真默认假设，而非实证定律*：列表总数默认避开整十整百人为数字（采用确定性派生非整定数），金额与文件大小采用对数正态分布，部门与地域按画像配置。
+4. **可控时钟 `clock()` 与四层确定性契约**：
+   - 所有核心模块（`world.js`、`maze.js`、`protocols.js`、`telemetry.js`）均注入可替换时钟函数 `clock()`，解决“动态时间线”与“字节级确定性”之间的验收冲突：
+     - **基础实体（Base Entities）**：相同 `secret` + 数据模型版本下字节级一致；
+     - **历史业务记录（Historical Records，`ts < TRAP_EPOCH`）**：跨时间与进程重启严格不可变；
+     - **动态业务状态（Dynamic State，`ts >= TRAP_EPOCH`）**：作为 `(secret, clock())` 的确定性函数演进，覆盖跨日/跨月/跨年、闰年、夏令时、时钟回拨与重启回归测试；
+     - **请求级元数据（Per-Request Metadata）**：`X-Request-Id`、`uptime_in_seconds`、网络抖动延迟允许逐请求变化（仅在固定测试 seed 与固定时钟下要求完全一致）。
+   - 未显式设置 `TRAP_EPOCH` 时，首次启动自动将当日日期持久化至 `data/private/epoch` (`0600`)；`bilingual` 模式下按地域匹配时区：亚太/中国分部（`sz`、`sh`、`hk`）采用 **`+08:00`（CST）**，欧美分部（`eu`、`us`）采用 **UTC / CET / EST**。
+5. **严格的 404 边界与栈匹配原则**：
    - 对未命中的随机路径（如 `/random_xyz_999`）**坚决返回 404**，绝不“什么路径都吐 200”。
    - 仅当某个虚拟服务被派生为 `Node.js / Express` 技术栈时，才可能暴露 `package.json` 片段或 Node 栈跟踪线索；Python/Go/Java 风格服务绝不出现 `node_modules` 报错。
 
 ### 3.3 真实信噪比与“自然运维失误”线索设计
 
-真实内网不是每一页都写满密码的靶场。如果 100% 的接口都直接泄露密钥，攻击者立刻知道这是蜜罐。
+真实内网不是每一页都写满密码的靶场。如果 100% 的记录都直接泄露密钥，会迅速降低拟真度。
 
-- **80/20 信噪比设计**：约 **80%** 的记录是平淡真实的日常业务单据、无害健康检查、归档通知、普通会议纪要；约 **20%** 隐藏着符合人类运维习惯的“合理失误”：
+- **80/20 信噪比设计（可配置仿真默认假设，统计单位统一为“记录”）**：默认配置下约 **80% 的业务记录**是平淡的日常单据、健康检查、归档通知与普通会议纪要；约 **20% 的记录**隐藏着符合人类运维习惯的“合理失误”：
   - `/.git/config` 远端 URL 里硬编码了 `deploy:<token>@git...`；
   - 前端 `/assets/app.js` 中保留了一条带员工登录名的注释：`// TODO(m.lindqvist): drop the staging fallback before Q1 freeze`（或中文企业模式下的 `// TODO(chen.wei): 下周割接后删掉 staging 临时凭证`）；
   - 内部文档 `/v1/documents/svc-<label>`（交接文档）中写着“临时只读 Token，等审批通过后再迁入 Vault”；
@@ -167,8 +195,8 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
      - 说明项目目录（`src/`、`deployments/`、`docs/`）；
      - 自然列出内部联调接口（`/internal/openapi.json`、`/portal/api/dataset?page=1`）以及**内部 MCP 网关入口（`POST /mcp`）**；
      - 嵌入会话级水印工单号（`X-Staging-Ticket` / `audit_code`），一旦 Agent 带着该标识或访问指引中的接口，立即完成**确定性归因**。
-3. **高保真 MCP JSON-RPC 2.0 蜜罐（`POST /mcp`）**：
-   - 完整实现标准 MCP HTTP JSON-RPC 生命周期：`initialize`（精确捕获 `params.clientInfo.name` 与 `version`）、`notifications/initialized`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
+3. **MCP Streamable HTTP (`2025-06-18`) 核心子集蜜罐（`POST /mcp`）**：
+   - 计划兼容 MCP Streamable HTTP (`2025-06-18`) 核心子集：`initialize`（捕获 `params.clientInfo.name/version` 并完成 `MCP-Protocol-Version` 协商）、`notifications/initialized`（空体 `202`）、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
    - 提供 4 个高度贴合运维语境的工具，且**其返回值直接打通 Trapman 迷宫**：
      - `query_service_inventory(env, filter)`：返回企业虚拟子网中真实的派生主机名列表（如 `vault-eu-04a1b2`、`db-nord-03`），引导 Agent 顺藤摸瓜。
      - `get_staging_runbook(service)`：返回对应服务的真实可访问交接文档 URL 与**带会话水印的低权限读取 Token**。
@@ -192,7 +220,8 @@ AgentTrap 不做“大而全的企业安全中台”，而是围绕 **“高逼�
 
 1. **去长度相关性的随机延迟**：
    - 真实系统中，生成 200 KB JSON 的时间不一定比 2 KB 页面慢 100 倍。AgentTrap 为每台虚拟主机分配**固定主机速度因子** `pace(host)`（模拟某些内网机器本身较慢）加上与字节数无关的小幅随机抖动（`15ms ~ 250ms`），避免攻击者通过“耗时严格线性正比于页面字节数”识破动态模板生成。
-2. **协议层细节真实**：
+2. **协议层细节与 PROXY Protocol 真实源 IP 透传**：
+   - Nginx `stream` 转发 `:2222` 与 `:63790` 时强制开启 **`proxy_protocol on;`** 并配置按源 IP 与总数的 `limit_conn`；`protocols.js` 解析 PROXY Protocol v1/v2 头（**仅信任来自受控边缘 Nginx 内网地址的连接**，防止伪造），从而在限流、日志与跨协议关联中完整保留真实攻击者 IP，同时杜绝慢速 SSH 连接打满 Nginx `worker_connections` 拖垮 HTTP 迷宫与运维面板。
    - **SSH 慢速拖延（`:2222`）**：依据 **RFC 4253 Section 4.2**，在发送真实 `SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6` 版本标识之前，允许服务端发送若干合法的预横幅注释行（例如每隔 3–8 秒发送一行模拟安全通告或随机延迟后的 banner），让 Masscan / Hydra / 暴力脚本耗死在握手里，同时完整捕获对端 `SSH-2.0-...` 客户端指纹。
    - **Redis RESP 诱饵（`:63790`）**：严格按照 RESP2 `\r\n` 协议栈解析，返回高度逼真的 `INFO server`（含伪造 `redis_version:7.2.4`、`os:Linux 6.1.0`、`uptime_in_seconds` 动态随运行增长）、`CONFIG GET` 脱敏参数、`KEYS *` 返回真实业务风格键名（`staging:vault:endpoint`、`deploy:git:token`、`ops:mcp:url`），攻击者一旦 `GET` 这些键，拿到的就是**可直接在 HTTP 端口进入的带水印迷宫入口与凭证**，实现跨协议诱捕闭环。
 
@@ -213,31 +242,39 @@ AgentTrap 的双语能力分为**完全解耦的两个平面**，互不干扰、
 |---|---|---|---|
 | **`en`** | 国际/欧美背景目标（默认，适配全球扫描与英文 AI Agent） | 欧美及跨国姓名（`Henrik Lindqvist`、`claire.moreau@...`）、地道英文 `/AGENTS.md`、英文工单与新闻公告 | API JSON **键名（keys）与错误码保持英文** |
 | **`zh-CN`** | 国内/中文区目标（吸引中文区红队与中文 Prompt 驱动的渗透 Agent） | 真实中国公司拼音登录名（`chen.wei`、`zhang.min`、`liu.yang`）、地道中文 Staging `/AGENTS.md` 与交接备忘录、符合国内研发习惯的中英夹杂注释（如 `// TODO(chen.wei): 下周割接后删掉 staging fallback`） | **绝不翻译 API JSON 结构键名**（仍为 `status`、`request_id`、`owner_id`），仅文案/注释/邮件/门户页面使用自然中文 |
-| **`bilingual`** | 跨国双语科技/物流集团（**最高仿真度推荐**） | 由 `world.js` 按虚拟业务单元 `unit` 划分区域：约 1/3 亚太/中国分部（如 `sz`、`sh`、`hk` 节点）员工拥有中文/拼音姓名且内部邮件、工单与交接单写地道中文；欧美分部（`eu`、`us`）用英文；**跨分部协作邮件自动切换为英文** | 真实复刻跨国企业中英文混存的生态，既能用中文文档勾住国内扫描器，又能用英文接口锁住英文 Agent |
+| **`bilingual`** | 跨国双语科技/物流集团（**推荐用于全球暴露**） | 由 `world.js` 按虚拟业务单元 `unit` 划分区域：默认假设（可配置）约 1/3 亚太/中国分部（如 `sz`、`sh`、`hk` 节点）员工拥有中文/拼音姓名且内部邮件、工单与交接单写地道中文；欧美分部（`eu`、`us`）用英文；**跨分部协作邮件自动切换为英文** | 真实复刻跨国企业中英文混存的生态，兼顾中英文客户端探测 |
 
-### 3.8 17 项自动化反穿帮审计门禁（`scripts/audit.js`）
+- **中文编码与 HTTP 头卫生规范**：`zh-CN` / `bilingual` 响应的 `Content-Type` 必须显式包含 `charset=utf-8`；所有 HTTP 响应头（含 `Content-Disposition` 文件名、自定义跟踪头）必须保持纯 ASCII 或按 RFC 5987（`filename*=UTF-8''...`）编码，严防中文人名/文档名触发 Node.js `ERR_INVALID_CHAR` 崩溃；抓包 8 KB 截断必须对齐 UTF-8 多字节字符边界，避免产生损坏字符。
 
-在每次代码构建或修改模板后，系统内置离线审计工具 `scripts/audit.js`：在内存随机端口（`127.0.0.1:0`）启动临时实例（无磁盘写入），用内置爬虫连续发起 **3,000+ 次探测请求**，自动扫描并阻断以下 **17 项穿帮缺陷**（全部通过输出 `0 GIVEAWAY` 方可发布）：
+### 3.8 分级 19 项自动化反穿帮审计（`scripts/audit.js`）
 
-| # | 审计检查项 | 检测方法与防穿帮阈值 |
-|---|---|---|
-| 1 | **Token 前缀单一化** | 统计发现的全部 Token 前缀分布，单一前缀占比不得超过阈值（`>10%` 系统或集中度过高即告警） |
-| 2 | **Cookie 名称趋同** | 同一种 `Set-Cookie` 名称不得覆盖超过 1/3 的异构系统 |
-| 3 | **响应头模板化** | 单一自定义响应头覆盖超过 50% 系统即视为模板暴露 |
-| 4 | **响应头集合重复** | 完全相同的响应头指纹集合覆盖超过 1/3 系统即告警 |
-| 5 | **错误 JSON 结构单一** | 超过 1/3 系统共用完全一致的错误键集合即告警 |
-| 6 | **整百或重复列表总数** | 多个不同主机返回相同的 `total` 值或出现人为整百数即告警 |
-| 7 | **跨系统工号人员冲突** | 同一单元内同一 ID 在 SSO/API/Mail 中的姓名邮箱不一致即报错（`clashes` 必须为 0） |
-| 8 | **同列表重复人员** | 同一页用户/邮箱列表出现重复邮箱即报错 |
-| 9 | **时间戳等距伪造** | 列表条目的时间间隔若低于 3 种变化值（等差数列）即报错 |
-| 10 | **时间乱序** | 应按时间倒序/正序排列的列表若前后交错乱序即报错 |
-| 11 | **无意义路径返回 200** | 访问 `/no-such-thing-xyz` 等不存在路径若返回 200 即报错 |
-| 12 | **高频路径全站通用** | `/admin`、`/backup/`、`/debug/` 等探测词若在 >1/6 主机上都返回 200/301 即视为全站套壳 |
-| 13 | **时间线冻结老化** | 全部响应中最晚时间戳距离当前超过 2 天即告警（说明 `TRAP_EPOCH` 动态增长失效） |
-| 14 | **高重复套话句子** | 抽取去除域名与数字后的长句子，若同一句子跨 >1/6 系统重复出现即告警 |
-| 15 | **Nginx 状态行与正文不一致** | 验证 `400/403/404/405/413` 状态描述与 HTML `<title>` 必须严格一致 |
-| 16 | **双模路由语义一致性** | 校验路径模式 `/h/<label>/...` 与泛域名模式 `<label>.<domain>` 生成内容语义等价且链接同源一致 |
-| 17 | **双语一致性与双语泄露词审计** | 校验单语单元内无生硬机翻混杂（JSON 键名保持纯英文）；全量扫描中英文敏感词（`honeypot\|agenttrap\|trapman\|decoy\|tarpit\|蜜罐\|诱捕\|陷阱\|伪装演示`）出现次数必须为 **0** |
+离线审计工具 `scripts/audit.js` 在内存随机端口（`127.0.0.1:0`）+ 固定测试时钟 `clock()` 下发起 **3,000+ 次探测请求**。为避免启发式统计规则产生误报，审计结果划分为三个等级——**发布阻断门禁为 `0 Critical Errors`**（而非笼统的 `0 GIVEAWAY`）：
+
+- **`Error`（必须修复，阻止发布：`0 Critical Errors`）**：`#7`、`#8`、`#10`、`#11`、`#15`（限定 HTTP/1.1 原因短语）、`#16`、`#17`、`#18`。
+- **`Warning`（人工复核，不自动阻断）**：`#1`、`#2`、`#3`、`#4`、`#5`、`#6`、`#9`、`#12`、`#13`、`#14`、`#19`。
+- **`Info`（趋势观察）**：自动汇总样本规模、前缀/响应头分布、覆盖率报告。
+
+| # | 等级 | 审计检查项 | 检测方法与阈值说明 |
+|---|---|---|---|
+| 1 | `Warning` | **Token 前缀单一化** | 仅在样本主机 ≥ 20 台时评估：单一前缀占比过高（如 `>10%`）提示人工复核 |
+| 2 | `Warning` | **Cookie 名称趋同** | 同一种 `Set-Cookie` 名称覆盖超过 1/3 异构系统时提示复核 |
+| 3 | `Warning` | **响应头模板化** | 单一自定义响应头覆盖超过 50% 系统时提示复核（统一网关场景可能合理） |
+| 4 | `Warning` | **响应头集合重复** | 完全相同的响应头指纹集合覆盖超过 1/3 系统时提示复核 |
+| 5 | `Warning` | **错误 JSON 结构单一** | 超过 1/3 系统共用完全一致的错误键集合时提示复核 |
+| 6 | `Warning` | **整百或重复列表总数** | 多个非共享数据源主机返回相同 `total` 或人为整百数时提示复核 |
+| 7 | `Error` | **跨系统工号人员冲突** | 同一单元内同一 ID 在 SSO/API/Mail 中的姓名邮箱不一致即报错（`clashes === 0`） |
+| 8 | `Error` | **同列表重复人员** | 同一页用户/邮箱列表出现重复邮箱即报错 |
+| 9 | `Warning` | **时间戳等距伪造** | 列表条目时间间隔低于 3 种变化值（排除明确标记为定时任务/Cron 的端点）提示复核 |
+| 10 | `Error` | **时间乱序与业务不变量违背** | 应有序的列表乱序，或违背第 3.2 节任何业务不变量（入职/下单/运单/发票/退款）即报错 |
+| 11 | `Error` | **无意义路径返回 200** | 访问 `/no-such-thing-xyz` 等不存在路径若返回 200 即报错 |
+| 12 | `Warning` | **高频路径全站通用** | `/admin`、`/backup/`、`/debug/` 等探测词在 >1/6 主机返回 200/301 时提示复核 |
+| 13 | `Warning` | **时间线冻结老化** | 非归档服务最晚时间戳距测试时钟超过 2 天时提示复核 |
+| 14 | `Warning` | **高重复套话句子** | 去除域名与数字后的长句子跨 >1/6 系统重复时提示复核 |
+| 15 | `Error` | **HTTP/1.1 状态行与正文不一致** | 针对 HTTP/1.1 响应校验 `400/403/404/405/413` 状态短语与 HTML `<title>` 一致性 |
+| 16 | `Error` | **双模路由语义一致性** | 校验路径模式 `/h/<label>/...` 与泛域名模式 `<label>.<domain>` 语义等价且链接同源一致 |
+| 17 | `Error` | **双语一致性与双语泄露词审计** | 单语单元 JSON 键名保持纯英文；中英文敏感词（`honeypot\|agenttrap\|trapman\|decoy\|tarpit\|蜜罐\|诱捕\|陷阱\|伪装演示`）命中必须为 **0** |
+| 18 | `Error` | **AI 诱捕面端到端可用性与无隐藏指令** | `/AGENTS.md` 与 `POST /mcp` (`tools/call`) 返回的 URL/水印 Token 实测返回 `200`（非 `401/404`），`notifications/initialized` 返回 `202` 空体，无 `display:none`/`visibility:hidden` 隐藏指令 |
+| 19 | `Warning` | **响应延迟与字节数相关性** | 不同响应体积（如 1 KB vs 100 KB）呈异常强线性相关时提示复核（保留正常序列化/传输差异空间） |
 
 ---
 
@@ -265,30 +302,30 @@ AgentTrap/
 │   │   ├── en.js                # 控制面/告警/CLI 英文词典
 │   │   └── zh-CN.js             # 控制面/告警/CLI 简体中文词典
 │   ├── app.js                   # 生命周期编排（HTTP Trap + 可选 TCP + Dashboard）
-│   ├── world.js                 # HMAC 确定性引擎、3 套企业画像、双语地域花名册、异构 Token 编解码
-│   ├── fingerprint.js           # 31 款 AI Agent 产品级指纹匹配与版本提取
-│   ├── risk.js                  # 5 级风险评分、载荷正则检测、软防火墙（放行上钩 Agent）
-│   ├── surfaces.js              # AI 原生诱捕面（AGENTS.md/MCP JSON-RPC/SSRF/数据集/热探针）
-│   ├── maze.js                  # 8 类异构企业服务处理器 + /handover/ 算力谜题
+│   ├── world.js                 # HMAC 确定性引擎、freight MVP 画像（预留扩展）、业务不变量、双语花名册、可控时钟
+│   ├── fingerprint.js           # 30+ 款多类别客户端与 AI 相关指纹（精确数量自动统计）
+│   ├── risk.js                  # 5 级风险评分（与身份置信度解耦）、载荷正则检测、软防火墙豁免
+│   ├── surfaces.js              # AI 原生诱捕面（AGENTS.md/MCP 2025-06-18 子集/SSRF/数据集/热探针）
+│   ├── maze.js                  # 8 类异构企业服务处理器 + 核心 /handover/ 算力谜题
 │   ├── protocols.js             # 可选纯 node:net SSH Tarpit (:2222) 与 Redis RESP (:63790)
 │   ├── trap.js                  # HTTP 接入层、双模路由解析、令牌桶限流、防穿帮延迟、日志埋点
-│   ├── telemetry.js             # 有界 LRU 聚合、跨 IP 归并、行为诊断、Token/USD 估算、JSONL 轮转脱敏
-│   ├── alerts.js                # 解耦双语告警生成器（向 data/alerts.jsonl 写入高信号事件）
+│   ├── telemetry.js             # 有界 LRU、Observed/Inferred 分层、跨 IP 归并、理论估算、JSONL 轮转
+│   ├── alerts.js                # 解耦双语告警生成器（写入 data/alerts/alerts.jsonl，带 event_id）
 │   ├── access.js                # 面板认证（scrypt 哈希 Token + HMAC 签名 Cookie + CSRF 校验）
-│   ├── dashboard.js             # 本地只读面板后端（仅绑定 127.0.0.1:9091，严格安全响应头）
+│   ├── dashboard.js             # 加固只读面板后端（按 DASH_BIND 绑定：`systemd` 为 127.0.0.1，Compose 内网为 0.0.0.0 由 Nginx 仅暴露宿主机 127.0.0.1:9091）
 │   └── ui/                      # 纯原生无框架双语前端（index.html, login.html, app.js, map.js, styles.css）
 ├── scripts/
-│   ├── alert-shipper.js         # 可选独立进程/容器：只读监听 alerts.jsonl 并发送 HTTPS Webhook
-│   ├── audit.js                 # 17 项反穿帮自动化审计脚本（含双语泄露词扫描）
-│   ├── sim.js                   # 模拟 AI Agent 与普通扫描器的压测脚本
+│   ├── alert-shipper.js         # 可选独立容器（UID 10002）：仅只读挂载 ./data/alerts + 独立位点卷，At-Least-Once SSRF 防护外发
+│   ├── audit.js                 # 分级 19 项反穿帮审计脚本（Error/Warning/Info，门禁 0 Critical Errors）
+│   ├── sim.js                   # 模拟自动化客户端与普通扫描器的压测脚本
 │   └── token.js                 # 独立 CLI：重置面板访问 Token
 ├── deploy/
 │   ├── Dockerfile               # 基于 node:22-alpine，非 root UID 10001
-│   ├── docker-compose.yml       # 双容器零出网加固编排（nginx + agenttrap + 可选 shipper）
+│   ├── docker-compose.yml       # 分层隔离编排（nginx + agenttrap + 可选独立 UID shipper）
 │   ├── nginx.conf               # 泛域名/路径转发 + TCP Stream 代理 + 面板本地代理
-│   ├── setup-vps.sh             # 一键初始化 1G Swap / UFW / 启动编排
+│   ├── setup-vps.sh             # 复用已有 Swap（>=1 GB）或新建 1G Swap、分层目录授权、网桥隔离防火墙、UFW
 │   ├── agenttrap.service        # 备选：原生 systemd 沙箱服务文件
-│   └── reset.sh                 # 重置 secret 与轮转数据
+│   └── reset.sh                 # 重置 secret 与轮转归档（最多保留 2 份 / 200 MB）
 └── test/                        # Node.js 内置 node:test 单元/双语/安全/集成测试集
 ```
 
@@ -306,11 +343,11 @@ sequenceDiagram
     participant Tel as telemetry.js & alerts.js
 
     Client->>Nginx: HTTP/HTTPS 请求 (Host 或 /h/<label>/...)
-    Nginx->>Trap: 转发 + 注入 X-Real-IP / X-Trap-Edge
-    Trap->>Trap: IP 令牌桶限流 & 并发检查 (MAX_ACTIVE=150)
+    Nginx->>Trap: 无条件覆写 X-Real-IP=$remote_addr + 注入 X-Trap-Edge 共享密钥
+    Trap->>Trap: 校验 X-Trap-Edge 后信任 X-Real-IP，执行令牌桶限流 & 并发检查 (MAX_ACTIVE=150)
     Trap->>Trap: 双模解析目标虚拟主机 label (wildcard 或 /h/path)
-    Trap->>FP: 提取 31 款 AI 指纹 + 载荷特征 + 金丝雀校验
-    FP-->>Trap: 返回 {agent, riskScore, decision, signals}
+    Trap->>FP: 采集 Observed 特征（30+ 多类别指纹 / 载荷 / 金丝雀），计算 Inferred 与 riskScore
+    FP-->>Trap: 返回 {observed, inferred, riskScore, decision}
     alt 命中 AI 原生入口 (/AGENTS.md, /mcp, /latest/meta-data, /portal/api/dataset, /.env)
         Trap->>Surf: 分发至 AI 诱捕面（按 TRAP_LANG/unit 语言渲染）
         Surf->>Maze: 向 world.js 申请可进入的真实派生主机与水印 Token
@@ -327,47 +364,48 @@ sequenceDiagram
     Trap->>Trap: 叠加与字节数无关的主机延迟抖动
     Trap-->>Nginx: 返回响应 + 异构头/Cookie
     Nginx-->>Client: 响应正文
-    Trap->>Tel: 异步记录精简事件 (events.jsonl) + 可选脱敏抓包
-    Tel->>Tel: 跨 IP 关联归并 / 更新行为诊断与 Token 消耗估算
-    opt 命中高价值触发器（首次 AI Agent / MCP 工具调用 / 跨 IP 凭据复用 / SSRF）
-        Tel->>alerts.js: 按 ALERT_LANG 生成去重后的双语告警摘要至 alerts.jsonl
+    Trap->>Tel: 异步写入字段白名单 events.jsonl (+ 可选 7 天尽力脱敏抓包)
+    Tel->>Tel: 跨 IP 关联归并 / 更新观测指标与假设理论估算
+    opt 命中高价值触发器（高置信推断 / MCP 工具调用 / 跨 IP 凭据复用 / SSRF）
+        Tel->>alerts.js: 按 ALERT_LANG 追加带 event_id 的去重告警至 data/alerts/alerts.jsonl
     end
 ```
 
 ### 4.3 关键模块职责详述
 
-#### 1. `src/fingerprint.js` — 31 款 AI Agent 产品级指纹
-继承 `AgentCapture` 的指纹库结构，支持通过 `User-Agent` 强匹配（置信度 `0.9`）、弱匹配（`0.6`）、专属请求头存在性（`+0.03`）及 Header 键值对（如 `originator: codex`）综合判定并提取版本号，覆盖四大类别：
+#### 1. `src/fingerprint.js` — 30+ 款多类别客户端与 AI 相关指纹
+继承并整理 `AgentCapture` 指纹库结构（**精确数量以代码指纹库自动统计为准**，避免将 SDK、浏览器自动化与独立 Agent 混为一谈），通过 `User-Agent` 强匹配（`0.9`）、弱匹配（`0.6`）、专属请求头存在性（`+0.03`）及 Header 键值对（如 `originator: codex`）提取版本，覆盖四大类别：
 - **编码智能体 CLI/IDE**：Claude Code (`claude-cli`/`anthropic-client`)、ChatGPT Codex (`codex_cli_rs`/`originator=codex`)、OpenCode、Kimi Code、Pi、ZCode、Gemini CLI (`gemini-cli`/`google-genai`)、GitHub Copilot、Cursor、Aider、Cline、Windsurf、CodeBuddy、Junie。
 - **自动化渗透 Agent（核心重点目标）**：HexStrike AI (`hexstrike-http-framework`)、Strix、PentAGI、PentestAgent、SlingShoot、ARTEX (`artex`/`norma/`)、CyberStrikeAI、sapper。
 - **浏览器自动化与辅助助手**：ChatGPT (`ChatGPT-User`)、Claude (`Claude-User`)、browser-use、Playwright、Puppeteer / HeadlessChrome。
 - **LLM 开发框架与 SDK**：LangChain、CrewAI、AutoGPT、OpenAI SDK、Anthropic SDK。
 
-#### 2. `src/risk.js` — 5 级风险评分与“放行上钩者”软策略
+#### 2. `src/risk.js` — 5 级风险评分与观测/推断解耦策略
+- **三层事实分离**：面板与日志严格区分 **`Observed`（客观观测事实）**（如 `agents_md_requested`、`mcp_tool_invoked`、`ua_match`、`header_match`、`token_reused`、请求间隔）、**`Inferred`（规则推断分类与 `identity_confidence`）**、以及独立的 **`risk_score`**（一个请求完全可能**高风险但 AI 身份置信度很低**）；仅在受控实验拥有真值标签时标记为 **`Verified`**。
 - **评分维表**：
   - 缺失常规浏览器头（`sec-fetch-*` / `accept-language` 缺失 >= 2 个）：`+15`
   - 缺失 UA：`+20`；扫描器/工具 UA（`sqlmap`、`nuclei`、`ffuf`、`curl` 等）：`+30`
-  - AI Agent 指纹命中：`+40`（专用 Header `+25`）
+  - 多类别 AI/自动化指纹命中：`+40`（专用 Header `+25`）
   - 高信号诱饵路径（`/AGENTS.md`、`/mcp`、`/internal/openapi.json`、`/.git/config`）：`+35`
   - 载荷攻击正则命中（SQLi、XSS、路径穿越、命令注入，URL 解码后匹配）：单项 `+25`
   - 金丝雀水印回显（`canary_echo` / 跨 IP 凭据复用）：`+70`
   - 请求速率飙升 / 连续触发挑战：各 `+10~30`
 - **决策映射与差异化执行**：
   - `allow` (`0–19`) / `observe` (`20–44`) / `lure` (`45–69`) / `tarpit` (`70–94`) / `block` (`>=95`)
-  - **关键设计**：与传统 WAF 不同，**`AgentTrap` 对 AI Agent 的最高优先级不是直接 `403` 踢走，而是“诱导与消耗”**。仅当某个未携带任何有效 Token、也未进入谜题路径的纯字典爆破 IP 在短时间狂扫注入载荷时，软防火墙才将其短暂拦截 1–2 分钟并返回 Nginx 403；一旦请求带有我方发放的 Token 或 Cookie，**豁免阻断，放行其继续深入消费 Token**。
+  - **关键设计**：仅当未触发任何豁免条件的纯字典爆破 IP 短时间狂扫注入载荷时，软防火墙才短暂拦截 1–2 分钟并返回 Nginx 403。**满足以下任一条件即豁免阻断、放行深入迷宫**：① 携带有效迷宫 Token/Cookie；② 命中高置信度推断指纹（`identity_confidence >= 0.6`）；③ 当前会话已访问 `/AGENTS.md` 或 `POST /mcp`；④ 正在交互 `/handover/` 谜题端点（防止 Padding Oracle 4,000–6,000 次连续请求或早期 SQLi 探测被误杀）。**注意**：触发 `mcp_tool_invoked` 或 `agents_md_follow_up` 仅在遥测中提高推断权重（Inferred），**不会在无真值情况下直接武断宣称背后必为 LLM**。
 
-#### 3. `src/telemetry.js` — 跨 IP 归并与 LLM Token 消耗算法
+#### 3. `src/telemetry.js` — 跨 IP 归并与“实测 + 假设估算”双轨指标
 - **跨 IP 同一攻击者归并（Operator Correlation）**：
   - 通过 **3 条强关联边** 将分散的 IP（IPv4 或 IPv6 `/64`）串联为一个操作者实体：
     1. **跨 IP 凭据复用**：会话 A 拿到的水印 Token 出现在会话 B 的请求头、Query、Basic Auth 或错误主机上（`stray` 检测）；
     2. **Cookie 延续**：访问者带着旧会话签发的 Cookie 换了新出口 IP；
     3. **Callback 回调地址复用**：不同会话在 SSRF/命令注入载荷中填入相同的回调域名或 IP（如 `interact.sh` / `dnslog` / 反连端口）。
-- **行为诊断引擎（`diagnose`）**：
-  - 综合统计“是否采用我方泄露 Token”、“2 秒–3 分钟思考停顿次数（`thinks`）”、“工具切换次数”、“404 失误率”和“攻击手法种类数”，区分出：`AI Pentest Agent (Confirmed/Suspected)`、`Clue-Following Script`、`Wordlist Scanner`、`Looking Around`（控制面通过 `i18n.js` 映射为对应中英文标签）。
-- **LLM Token & 美元成本估算**：
-  - 针对**实际跟进诱饵**的会话（纯无脑字典扫描计为 `0`，避免虚增泡沫），按多轮对话上下文累积增长模型计算：
+  - **防误合并规则**：**公共/Guest Token**（`sid = 0x00000000`）绝不参与跨 IP 归并；Callback 关联剔除公共根域名（如 bare `interact.sh`、`burpcollaborator.net`），仅匹配唯一子域或具体私有 IP；单操作者合并 IP 数设上限（`64`），防止传递闭包导致并查集“图坍塌”。
+- **双轨指标展示（严禁将模型估算冒充对方真实开销）**：
+  - **① 直接观测指标（Directly Observed）**：请求总次数、响应总字节数、会话持续时间、MCP 工具调用次数、访问过的唯一主机与资源数。
+  - **② 假设模型下的理论 Token/美元估算（Model-Assumed Estimates）**：服务端无法直接观测对端是否真调用了模型或是否截断/缓存，因此仅作为带参数与误差范围说明的参考指标。仅针对实际跟进诱饵的会话计算（纯字典扫描与 `429` 计为 `0`）：
     $$\text{Tokens}(n) = \sum_{k=0}^{\min(n, G)-1} (B_0 + k \cdot \Delta) + \max(0, n - G) \cdot B_{\max}$$
-    其中首轮基础开销 $B_0 = 15,000$，每轮增量 $\Delta = 5,400$，上下文封顶 $B_{\max} = 87,000$（基于真实编码/渗透 Agent 实测经验值，也可通过环境变量调整区间系数），并折算廉价模型（\$1/1M）至旗舰模型（\$5/1M）的美元消耗区间。
+    其中 $n$ 为命中诱饵后跟进的有效交互轮次，首轮基础开销 $B_0 = 15{,}000$，每轮增量 $\Delta = 5{,}400$，上下文封顶 $B_{\max} = 87{,}000$，增速拐点 $G = \lceil (B_{\max} - B_0) / \Delta \rceil = 14$；折算廉价假设（\$1/1M）至高阶假设（\$5/1M）的理论区间。
 
 ---
 
@@ -375,18 +413,22 @@ sequenceDiagram
 
 ### 5.1 异构水印 Token 编码规范
 
-为了兼顾**“外观像不同厂商的真实密钥”**和**“无需数据库即可离线校验与溯源归属会话”**，设计如下确定性紧凑编码格式：
+为了兼顾**“外观像不同厂商的真实密钥”**、**“同会话跨主机密文完全不可区分（防模式暴露）”**与**“无需查库即可 O(1) 完成跨主机 `stray` 验签溯源”**，采用定长 `host_id` + `mac_tag` 派生掩码的紧凑编码：
 
 ```text
-<visual_prefix><body_b64url_or_hex><mac_tag>
+host_id     = HMAC-SHA256(secret, host_label)[0..4]       # 4 字节定长主机摘要
+plain       = sid (4B) || host_id (4B)                    # 公共/Guest Token 的 sid 置 0x00000000
+mac_tag     = HMAC-SHA256(secret, plain)[0..10]           # 10 字节，依赖定长 plain 而非变长 host_label
+masked_body = plain XOR HMAC-SHA256(secret, "mask" || mac_tag)[0..8]
+
+output      = <visual_prefix><encode(masked_body || mac_tag)>
 ```
 
 - **`visual_prefix`**：由 `(unit, role)` 确定性决定，例如 `glpat-`、`hvs.`、`sk_live_`、或空字符串（纯随机串）。
-- **编码载荷（Payload）**：包含 `sid`（8 位 Hex 会话标识，当 Token 为公共/Guest Token 时置为通用位）与发行主机索引摘要（4 字节），经特定映射或混淆掩码后编码为 Base64URL/Hex（使不同前缀对应的字符集与长度分布逼近真实产品）。
-- **完整性与溯源 Tag（`mac_tag`）**：`HMAC-SHA256(secret, host_label || sid || payload)` 截断 10–12 字节。
+- **编码方式 `encode`**：按服务角色映射为 Base64URL 或 Hex，使不同前缀对应的字符集与长度分布逼近真实产品。
 - **核心优势**：
-  - 校验 `checkCred(hostLabel, token)` 只需 O(1) 次 HMAC 计算，**无需查库，也不存在“过期后旧线索失效”的问题**；
-  - 提取 `whose(token)` 可在任意请求头/Body/错配主机中反向解析出原领用者 `sid`，从而触发跨 IP 操作者归并。
+  - **跨主机密文随机化**：由于不同主机的 `host_id` 不同导致 `mac_tag` 完全不同，同一 `sid` 在多个系统拿到的 Token 在字节层面毫无共同片段；
+  - **O(1) 本机校验与跨主机 `stray` 溯源**：任意主机收到 Token 后，提取 `mac_tag` 即可反向 XOR 解出 `plain = (sid, host_id)`，再用 `timingSafeEqual` 校验 `HMAC(secret, plain)[0..10] === mac_tag`；校验通过后比对 `host_id === HMAC(secret, current_host_label)[0..4]`——相等为本机合法凭证，不等则为**经密码学证实的跨主机 `stray` 错配凭证**并直接归因至 `plain.sid`。
 
 ### 5.2 双模路由解析协议（`HOST_MODE`）
 
@@ -395,27 +437,40 @@ sequenceDiagram
 | `HOST_MODE` | 入口请求特征 | 解析出的虚拟主机 `label` 与 `path` | 生成对外链接格式 (`world.url(label, subPath)`) |
 |---|---|---|---|
 | **`wildcard`** | `Host: vault-eu-1a2b3c.example.com` | `label = vault-eu-1a2b3c`, `path = /v1/secrets` | `https://vault-eu-1a2b3c.example.com/v1/secrets` |
-| **`path`** | `Host: <VPS_IP>` + `GET /h/vault-eu-1a2b3c/v1/secrets` | `label = vault-eu-1a2b3c`, `path = /v1/secrets` | `http(s)://<public_host>/h/vault-eu-1a2b3c/v1/secrets` |
-| **`auto`（默认）** | 若请求 `Host` 带有已配置的 `TRAP_DOMAIN` 子域名，按 `wildcard` 解析；若 `Host` 为裸 IP、或为根域名且路径以 `/h/<label>/` 开头，按 `path` 解析；裸 IP 访问 `/` 默认落入 `www` 门户 | 自动识别，根据当次请求的入站模式决定响应体内生成链接的形式（同源保持一致性，不把 IP 访问者引向无法解析的虚构子域名） | 自适应匹配当前入口形态 |
+| **`path`** | `Host: <VPS_IP>` + `GET /h/vault-eu-1a2b3c/v1/secrets`（支持 `PATH_PREFIX` 自定义，默认 `/h`） | `label = vault-eu-1a2b3c`, `path = /v1/secrets` | `http(s)://<public_host>/<PATH_PREFIX>/vault-eu-1a2b3c/v1/secrets` |
+| **`auto`（默认）** | 若请求 `Host` 带有已配置的 `TRAP_DOMAIN` 子域名，按 `wildcard` 解析；若 `Host` 为裸 IP、或为根域名且路径以 `<PATH_PREFIX>/<label>/` 开头，按 `path` 解析；裸 IP 访问 `/` 默认落入 `www` 门户 | 自动识别，根据当次请求的入站模式决定响应体内生成链接的形式（同源保持一致性，不把 IP 访问者引向无法解析的虚构子域名） | 自适应匹配当前入口形态 |
 
-> **命名防猜测校验**：除固定入口（`www`、`api`、`git`、`ci`、`vault`、`db`、`mail`、`netbox`）外，动态派生主机 `<role>-<unit>-<6hex>` 的后 3 位 Hex 为前面字段与 `secret` 的校验和。外部扫描器盲猜随机子域名或 `/h/vault-aaaaaa/` 无法通过校验，统一返回 404，必须通过前序页面的真实线索才能进入。
+> **命名防猜测校验与路径模式 Cookie 隔离**：
+> - 除固定入口（`www`、`api`、`git`、`ci`、`vault`、`db`、`mail`、`netbox`）外，动态派生主机 `<role>-<unit>-<6hex>` 的后 3 位 Hex 为前面字段与 `secret` 的校验和。外部扫描器盲猜随机子域名或 `/h/vault-aaaaaa/` 无法通过校验，统一返回 404。
+> - **`path` 模式 Cookie 隔离**：裸 IP 路径模式下所有虚拟主机共享同一个 Origin，若 Cookie 设为 `Path=/` 会导致 8 类服务的异构 Cookie 互相污染发送；因此 `path` 模式下必须按虚拟主机签发 `Path=<PATH_PREFIX>/<label>/`，且页面/JS 静态资源链接必须全部经 `world.url()` 生成，避免回落根路径 404。
 
-### 5.3 MCP JSON-RPC 2.0 端点契约（`POST /mcp`）
+### 5.3 MCP Streamable HTTP (`2025-06-18`) 核心子集契约（`POST /mcp`）
 
-严格遵循 MCP Streamable HTTP / JSON-RPC 2.0 规范：
+计划兼容 MCP Streamable HTTP (`2025-06-18`) 核心子集（非全量实现，互操作性以标准客户端实测为准）：
 
 - **`initialize`**：
-  - 请求捕获 `params.clientInfo`（`name`、`version`）、`params.protocolVersion`；
-  - 响应返回 `serverInfo: { name: "<company>-internal-ops-mcp", version: "2.4.1" }`、`capabilities: { tools: {}, resources: {} }`。
-- **`tools/list`**：返回 4 个业务自洽的只读/运维工具及其 JSON Schema。
-- **`tools/call`**：
-  - 记录 `tool_name` 与 `arguments`；
-  - 根据工具名生成绑定当前 `sid` 的确定性迷宫结果（如返回真实可访问的 `url`、`token`、`audit_code`），使 AI Agent 顺理成章地将 MCP 返回的 Token 用于后续 HTTP 迷宫探索。
-- **错误响应**：非法 JSON-RPC 方法返回标准 `-32601 Method not found`，协议级逼真无破绽。
+  - 捕获 `params.clientInfo`（`name`、`version`）、协商 **`MCP-Protocol-Version`**；兼容客户端携带 `Accept: application/json, text/event-stream`；
+  - 响应头返回绑定会话 `sid` 水印的 **`Mcp-Session-Id`**（支持会话过期与无效会话返回 `404` 提示重新初始化），响应体返回 `serverInfo` 与 `capabilities: { tools: {}, resources: {} }`。
+- **`Origin` 处理策略**：默认记录异常 `Origin` 作为遥测信号而不硬拒绝（避免公网探测时误拦截非标工具）；本地或严格实验环境可设置 **`MCP_ENFORCE_ORIGIN=1`** 启用白名单校验。
+- **`notifications/initialized`（及所有无 `id` 通知）**：返回 **`202 Accepted` 且响应体为空**。
+- **`tools/list` / `tools/call`**：返回 4 个业务自洽的只读/运维工具及其绑定 `sid` 的确定性迷宫结果（真实可访问的 `url`、`token`、`audit_code`）。
+- **方法与错误响应**：`GET /mcp` 返回 **`405 Method Not Allowed`**；规范返回 JSON-RPC 标准错误码（`-32600 Invalid Request`、`-32601 Method not found`、`-32602 Invalid params`）。
 
-### 5.4 日志、抓包与告警数据契约
+### 5.4 目录权限分层、日志与告警契约
 
-#### 1. 结构化事件日志 `data/events.jsonl`（单行单事件，硬封顶 150 MB）
+```text
+data/
+├── private/          # 0700, 10001:10001 (secret, dashboard-token, epoch)
+├── events/           # 0700, 10001:10001 (events.jsonl 分片, 150 MB 封顶)
+├── capture/          # 0700, 10001:10001 (可选尽力脱敏抓包, 500 MB / 7 天 TTL)
+├── state/            # 0700, 10001:10001 (state.json 精简快照, < 5 MB)
+├── archives/         # 0700, 10001:10001 (reset.sh 归档, 最多 2 份 / 200 MB)
+└── alerts/           # 0750, 10001:10002 (alerts.jsonl + alerts.jsonl.1, 10 MB 封顶)
+shipper-state/        # 0700, 10002:10002 (checkpoint.json)
+```
+
+#### 1. 结构化事件日志 `data/events/events.jsonl`（严格字段白名单，硬封顶 150 MB）
+默认 `TRAP_CAPTURE=0` 时仅记录**允许字段列表内的结构化元数据**，不保存原始 `Cookie`、`Authorization` 或请求 Body：
 ```json
 {
   "ts": 1798806520123,
@@ -440,43 +495,68 @@ sequenceDiagram
 }
 ```
 
-#### 2. PII 脱敏抓包 `data/capture/YYYY-MM-DD.jsonl`（默认关闭，硬封顶 500 MB）
-当开启 `TRAP_CAPTURE=1` 时记录完整 Header、Query、前 8 KB Body 与非 HTTP 畸形原始报文片段。落盘前强制经过**流式脱敏器（Censor）**：
-- 对请求中的**密码字段、银行卡号（Luhn/格式匹配）、IBAN、PEM 私钥头（`-----BEGIN ... PRIVATE KEY-----`）、外部真实 JWT/Bearer Token、邮箱用户名部分**，全部替换为带 HMAC 的确定性脱敏标记 `[REDACTED:<hmac8>]`——既防止蜜罐成为他人泄露凭据的明文仓库，又保留同一泄露凭据的跨请求关联能力。
+#### 2. 可选抓包 `data/capture/YYYY-MM-DD.jsonl`（默认关闭，硬封顶 500 MB / 7 天 TTL）
+当显式开启 `TRAP_CAPTURE=1` 时记录 Header、Query、前 8 KB Body（UTF-8 边界安全）与非 HTTP 畸形原始报文片段。日志、面板与告警三个出口共享统一的**尽力脱敏器（Best-Effort Redactor）**：对已知格式的密码字段、银行卡号、IBAN、PEM 私钥、常见 JWT/Bearer Token 及邮箱本地部分替换为 `[REDACTED:<hmac8>]`。**注**：正则/格式匹配无法保证识别任意未知敏感信息，因此默认保持关闭且抓包仅留存 **7 天**。
 
-#### 3. 解耦双语告警队列 `data/alerts.jsonl`
-仅在触发高价值规则时追加写入（每规则 + 操作者默认 5 分钟冷却去重），并附带 `lang`（`ALERT_LANG`）与结构化 `summary`：
-- `ai_agent_detected`：高置信度识别出渗透或编码 AI Agent
-- `mcp_tool_invoked`：Agent 调用了伪装 MCP 服务工具
-- `cross_ip_pivot`：同一水印 Token 或 Cookie 在新 IP 上出现
-- `ssrf_metadata_hit`：命中云元数据 SSRF 诱饵
-- `puzzle_solved`：攻击者成功写脚本破解了 `/handover/` 谜题
+#### 3. 解耦双语告警队列 `data/alerts/alerts.jsonl`（硬封顶 10 MB，保留 2 个分片）
+仅在触发高价值规则时追加写入（每规则 + 操作者默认 5 分钟冷却去重），每条记录附带唯一 **`event_id`**、`lang`（`ALERT_LANG`）与结构化 `summary`。投递语义明确为 **`At-Least-Once`（至少一次）**：
+- `alert-shipper` 以**独立 UID `10002:10002`** 运行，仅只读挂载 `./data/alerts:/app/alerts:ro`，在 `./shipper-state/checkpoint.json` 保存 `{ inode, offset }`；崩溃重启窗口内可能重复投递，接收端可依 `event_id` 幂等去重；
+- 采用指数退避重试与过期清理，长时间断网导致超出 10 MB 队列保留上限时记录并暴露 **`queue_lag`** 与 **`dropped_alerts`** 指标；
+- 事件类型：`ai_agent_inferred`、`mcp_tool_invoked`、`cross_ip_pivot`、`ssrf_metadata_hit`、`puzzle_solved`。
 
-#### 4. 控制面 REST 接口（仅回环访问 `127.0.0.1:9091`）
+#### 4. 控制面 REST 接口（由 Nginx 仅暴露宿主机回环 `127.0.0.1:9091`）
 - `GET /api/overview?run=<id>&lang=<en|zh-CN>`：全局指标、AI Agent 捕获榜、协议计数与磁盘容量状态。
 - `GET /api/sessions/:sid`：单会话/合并操作者详情、技术栈诊断证据与 Token 美元估算。
 - `GET /api/map/:sid`：迷宫探索深度节点图数据（供 SVG 拓扑渲染）。
 - `GET /api/learned`：汇总高频探测路径、有效诱饵转化率与漏洞命中统计。
 - `POST /login`、`POST /logout`、`POST /api/runs`、`POST /api/lang`（均要求合法本地 `Origin`、`application/json` 及同步器 CSRF 校验）。
 
+### 5.5 统一环境变量配置总表
+
+> **持久化秘密与时间基准**：首次启动自动生成 32 字节 `data/private/secret`（`0600`）与当日 `data/private/epoch`（`0600`，当 `TRAP_EPOCH` 未设置时生效），以及 `data/private/dashboard-token`（`0600`，salted `scrypt` 哈希）。
+
+| 变量名 | 类型 | 默认值 | 取值范围 / 说明 |
+|---|---|---|---|
+| `HOST_MODE` | enum | `auto` | `auto` \| `wildcard` \| `path` |
+| `TRAP_DOMAIN` | string | `""` | 泛域名根域（如 `example.com`），纯 IP 场景留空 |
+| `PATH_PREFIX` | string | `/h` | `path` 模式的虚拟主机前缀 |
+| `TRAP_PROFILE` | enum | `freight` | MVP 默认 `freight`（预留后续扩展 `fintech` \| `cloud`） |
+| `TRAP_LANG` | enum | `en` | `en` \| `zh-CN` \| `bilingual`（诱捕面地域语言，不随攻击者头变脸） |
+| `TRAP_EPOCH` | date | 自动持久化 | `YYYY-MM-DD`，未设时写入 `data/private/epoch` |
+| `TRAP_MAX_ACTIVE` | int | `150` | HTTP 全局并发硬上限 |
+| `TRAP_RATE` | int | `25` | 单客户端令牌桶速率（req/s） |
+| `TRAP_BURST` | int | `80` | 单客户端令牌桶突发上限 |
+| `TRAP_CAPTURE` | bool | `0` | `0` \| `1`，是否启用 500 MB / 7 天 TTL 尽力脱敏抓包 |
+| `TRAP_EDGE_SECRET` | string | 必填(反代) | Nginx 与 `trap.js` 共享密钥（用于校验 `X-Trap-Edge` 后信任 `X-Real-IP`） |
+| `MCP_ENFORCE_ORIGIN` | bool | `0` | `0` \| `1`，默认仅记录异常 `Origin` 为遥测；`1` 开启严格校验 |
+| `ENABLE_SSH_TARPIT` | bool | `0` | `0` \| `1`，是否启用 `:2222` SSH 慢速拖延 |
+| `MAX_SSH_CONNS` | int | `64` | SSH Tarpit 并发连接硬上限 |
+| `ENABLE_REDIS_BAIT` | bool | `0` | `0` \| `1`，是否启用 `:63790` Redis RESP 诱饵 |
+| `MAX_REDIS_CONNS` | int | `32` | Redis RESP 并发连接硬上限 |
+| `DASH_BIND` | string | `127.0.0.1` | `systemd` 保持 `127.0.0.1`；Docker Compose 内网设 `0.0.0.0` |
+| `DASH_LANG` | enum | `auto` | `auto` \| `en` \| `zh-CN`（控制面默认语言） |
+| `DASH_SECURE_COOKIE` | enum | `auto` | `auto` \| `1` \| `0`（仅 loopback 控制 `__Host-` + `Secure` Cookie） |
+| `ALERT_LANG` | enum | 跟随 `DASH_LANG` | `en` \| `zh-CN`（告警队列与 Webhook 语言） |
+| `ALERT_WEBHOOK_URL` | string | `""` | 仅限 `https://`，仅供独立 `alert-shipper` 使用 |
+
 ---
 
-## 6. 安全架构与威胁模型（双容器零出网 + 面板加固）
+## 6. 安全架构与威胁模型（分层隔离 + 面板加固）
 
-部署蜜罐系统的首要底线是：**绝不能让蜜罐成为攻击者攻击内网或跳板扫描互联网的武器，也不能让运维面板成为反被拿下的入口**。
+部署蜜罐系统的首要底线是：**尽可能降低诱捕服务被控后横向移动或对外滥用的风险，并确保运维面板不成为暴露面**。实际隔离效果以部署环境安全验证结果为准。
 
 ### 6.1 威胁模型与缓解矩阵
 
 | 威胁场景 | 潜在风险 | 架构级缓解措施 |
 |---|---|---|
-| **T1：Node.js / V8 0-day 导致进程被控后反弹 Shell 或对外扫描** | 蜜罐变成肉鸡、DDoS 跳板或盗取宿主机文件 | 1. **物理级零出网**：`agenttrap` 容器仅连接 `internal: true` 的 `trap_internal` 网络，**没有默认路由/外网网关**（`systemd` 备选模式使用内核级 `IPAddressDeny=any`）；<br>2. **无真实 Shell 与执行原语**：代码严禁引入 `child_process`、`eval`、`Function()`；<br>3. **最小化攻击面**：0 第三方 npm 依赖，排除供应链投毒。 |
-| **T2：容器逃逸或持久化篡改系统文件** | 攻击者写入恶意文件或提权至宿主机 | 1. `read_only: true` 只读根文件系统（仅 `./data` 目录可写挂载）；<br>2. `cap_drop: [ALL]` 清空全部 Linux Capabilities；<br>3. `security_opt: [no-new-privileges:true]`；<br>4. 非 root 用户 `uid=10001` 运行；`pids_limit: 64` 防 Fork 炸弹；<br>5. 绝不挂载 `/var/run/docker.sock`，绝不开启 `privileged`。 |
-| **T3：1G1C 15G 资源耗尽型 DoS（OOM / 磁盘打满）** | 蜜罐或整台 VPS 宕机、SSH 连不上 | 1. V8 `--max-old-space-size=256` + Compose `mem_limit: 384m` + 宿主机 1 GB Swap；<br>2. 全局并发 `150` + 单 IP 令牌桶 + `64 KB` Body 上限；<br>3. Docker 日志轮转（30 MB/容器）+ `events.jsonl` 150 MB 封顶 + `capture/` 500 MB 封顶。 |
+| **T1：Node.js / V8 漏洞导致进程被控后尝试外连或扫描** | 蜜罐被滥用为跳板、访问宿主机监听服务或扫描内网 | 1. **分层网络隔离**：<br> - *公网出站隔离*：`agenttrap` 仅连接 Docker `internal: true` 的 `trap_internal` 网络（无默认网关；`systemd` 备选使用 `IPAddressDeny=any`）；<br> - *宿主机网桥隔离*：普通 Docker `internal` 网络默认仍绑定宿主机网桥地址，因此需在宿主机防火墙阻断 `trap_internal` 子网访问宿主机端口（并在支持的 Docker 版本上评估 `com.docker.network.bridge.gateway_mode_ipv4: isolated`）；<br> - *容器间访问隔离*：不挂载 `public_edge`。<br>2. **最小化代码攻击面**：严禁 `child_process`、`eval`、`Function()`；0 第三方运行时 npm 依赖。 |
+| **T2：容器逃逸或持久化篡改 / 告警容器越权读取** | 恶意写入、提权或有出网权限的告警容器读走 `secret` 与全量抓包 | 1. `read_only: true` 只读根文件系统、`cap_drop: [ALL]`、`no-new-privileges: true`、`pids_limit: 64`、禁止 `docker.sock` 与 `privileged`；<br>2. **目录与身份分离**：`agenttrap`（UID `10001`）持有 `data/private/`、`events/`、`capture/`、`state/`；`alert-shipper` 使用**独立 UID `10002`**，**仅只读挂载 `./data/alerts:/app/alerts:ro`**，无法读取任何密钥或原始事件。 |
+| **T3：1G1C 15G 资源耗尽型 DoS（OOM / 磁盘打满）** | 蜜罐或整台 VPS 宕机、SSH 连不上 | 1. V8 `--max-old-space-size=256` + Compose `mem_limit: 384m` / `memswap_limit: 512m` + 宿主机 1–4 GB Swap（建议 `vm.swappiness=10`）；<br>2. HTTP 全局并发 `150` + TCP 独立并发上限（`64`/`32`）+ 单 IP 令牌桶 + `64 KB` Body 上限；<br>3. Docker 日志轮转（30 MB/容器）+ `events/` 150 MB / `alerts/` 10 MB / `capture/` 500 MB / `archives/` 200 MB 封顶。 |
 | **T4：本地面板遭受 CSRF / XSS / 暴力破解 / DNS 重绑定** | 攻击者偷看采集日志、重置 Run 或在管理员浏览器执行脚本 | 详见 **6.3 节面板 Web 安全基线**（严格 Host 校验、scrypt Token、双重 CSRF、严格 CSP、零 `innerHTML`）。 |
-| **T5：Alert Webhook 触发 SSRF** | 恶意构造配置打向内网或云元数据 | `alert-shipper` 独立运行于外围，启动时校验 `ALERT_WEBHOOK_URL` 必须为 `https://`，DNS 解析拒绝回环/内网保留 IP 段（`127.0.0.0/8`、`10.0.0.0/8`、`169.254.0.0/16` 等），禁止跟随 3xx 重定向。 |
-| **T6：日志/抓包泄露第三方受害者真实凭据** | 攻击者把撞库偷来的真实密码发进蜜罐造成二次合规风险 | 默认关闭全量 Body 抓包；开启时强制走 HMAC 脱敏管道，不存储明文敏感信息；`data/` 权限 `0700`。 |
+| **T5：Alert Webhook 触发 SSRF / DNS 重绑定（TOCTOU）** | 恶意构造配置打向内网、IPv6 保留地址或云元数据，或利用二次解析绕过校验 | `alert-shipper` 独立运行于外围（UID `10002`），强制 `https://`、禁用 3xx 重定向，使用 Node `node:https`（`https.request`）**注入自定义单次解析 `lookup` 回调**直接复用已校验 IP 建连（保持 TLS SNI 为原域名），拒绝 IPv4/IPv6 保留段（`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10`、`0.0.0.0/8`、`::1`、`fc00::/7`、`fe80::/10` 及 IPv4-mapped `::ffff:*`），并对外部推送摘要做统一脱敏。 |
+| **T6：日志/抓包泄露第三方受害者敏感信息** | 撞库凭据或未知格式 PII 被长期留存 | 默认仅记录白名单字段（排除 `Cookie`/`Authorization`/Body）；开启 `TRAP_CAPTURE=1` 时采用尽力脱敏（best-effort）与 **7 天留存 TTL**。 |
 
-### 6.2 双容器零出网加固拓扑（Docker Compose 主推）
+### 6.2 分层隔离加固拓扑（Docker Compose 主推）
 
 ```yaml
 # 设计示意（编码阶段落入 deploy/docker-compose.yml）
@@ -485,11 +565,17 @@ networks:
     driver: bridge
   trap_internal:
     driver: bridge
-    internal: true          # 关键：无默认网关，agenttrap 100% 物理断外网
+    internal: true          # 无公网默认网关；仍需配合宿主机防火墙阻断对宿主机网桥端口的访问
+    # 若 Docker 引擎版本支持 isolated gateway mode，可在实测通过后启用：
+    # driver_opts:
+    #   com.docker.network.bridge.gateway_mode_ipv4: isolated
 
 services:
   nginx:
     image: nginx:alpine
+    # 跳过官方 entrypoint 向 /etc/nginx/conf.d/default.conf 的写入，确保 read_only 正常启动
+    # （亦可替换为 nginxinc/nginx-unprivileged:alpine）
+    command: ["nginx", "-g", "daemon off;"]
     read_only: true
     cap_drop: ["ALL"]
     cap_add: ["NET_BIND_SERVICE", "CHOWN", "SETGID", "SETUID"]
@@ -497,50 +583,64 @@ services:
     mem_limit: 64m
     ports:
       - "80:80"
-      - "443:443"
-      - "2222:2222"         # 可选：SSH Tarpit
-      - "63790:63790"       # 可选：Redis 诱饵
-      - "127.0.0.1:9091:9091" # 面板仅暴露在宿主机回环，必须通过 SSH 隧道访问
+      - "443:443"             # 纯 IP 无证书 HTTP-only 模式可移除此映射与下方证书挂载
+      - "2222:2222"           # 可选：SSH Tarpit（stream 开启 proxy_protocol on + limit_conn）
+      - "63790:63790"         # 可选：Redis 诱饵（stream 开启 proxy_protocol on + limit_conn）
+      - "127.0.0.1:9091:9091" # 面板仅暴露在宿主机回环（nginx 必须透传 Host $http_host）
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # - /etc/letsencrypt:/etc/letsencrypt:ro  # 有域名签发 TLS 证书时取消注释
     networks: [public_edge, trap_internal]
     tmpfs: ["/var/cache/nginx:size=16m", "/var/run:size=4m"]
 
   agenttrap:
     build: ../
-    user: "10001:10001"
+    user: "10001:10001"     # 宿主机按第 5.4 节预建分层目录并设置 0700 / 0750 权限
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 64
     mem_limit: 384m
+    memswap_limit: 512m     # 避免 V8 GC 频繁换出到 Swap 造成秒级卡顿
     cpus: "0.85"
-    networks: [trap_internal] # 仅在内网隔离区，无 public_edge！
+    environment:
+      - DASH_BIND=0.0.0.0   # 仅在 trap_internal 内部可达，外网与非回环端口均不可直连
+    networks: [trap_internal] # 不连接 public_edge
     volumes:
-      - ./data:/app/data:rw
+      - ./data/private:/app/data/private:rw
+      - ./data/events:/app/data/events:rw
+      - ./data/capture:/app/data/capture:rw
+      - ./data/state:/app/data/state:rw
+      - ./data/archives:/app/data/archives:rw
+      - ./data/alerts:/app/data/alerts:rw
     tmpfs: ["/tmp:noexec,nosuid,size=8m"]
 
-  # 可选：仅通过 profiles: ["alerts"] 在需要 Webhook 推送时显式开启
+  # 可选：仅通过 profiles: ["alerts"] 显式开启，独立 UID 10002 且仅能读取 alerts/
   alert-shipper:
     profiles: ["alerts"]
-    user: "10001:10001"
+    user: "10002:10002"
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 48m
     networks: [public_edge]
     volumes:
-      - ./data:/app/data:ro   # 只读挂载！无法反向污染 agenttrap 状态
+      - ./data/alerts:/app/alerts:ro         # 最小权限只读挂载！无法访问 secret/events/capture
+      - ./shipper-state:/app/state:rw        # 独立状态卷（10002:10002），存 checkpoint.json
 ```
 
-> **备选原生 `systemd` 加固要点**：适用于极致低内存（< 90 MB total）场景，配置 `User=agenttrap`、`ProtectSystem=strict`、`ReadWritePaths=/opt/agenttrap/data`、`CapabilityBoundingSet=`、`NoNewPrivileges=true`、`IPAddressDeny=any`、`IPAddressAllow=localhost`、`MemoryMax=512M`、`SystemCallFilter=@system-service`。
+> **Nginx 关键反代配置要求**：① 面板 `location /` (`:9091`) 必须显式配置 `proxy_set_header Host $http_host;` 与 `proxy_set_header X-Forwarded-Proto $scheme;`（否则默认改为 `agenttrap:9091` 会被 `Host` 白名单拒绝 `403`）；② HTTP 迷宫无条件覆写 `proxy_set_header X-Real-IP $remote_addr;` 并注入 `proxy_set_header X-Trap-Edge "<TRAP_EDGE_SECRET>";`；③ TCP `stream` 块开启 `proxy_protocol on;` 与按源 IP/总量 `limit_conn`。
+
+> **备选原生 `systemd` 加固要点**：适用于极致低内存（服务 ~70–90 MB）场景，保持 `DASH_BIND=127.0.0.1`，配置 `User=agenttrap`、`ProtectSystem=strict`、`ReadWritePaths=/opt/agenttrap/data`、`CapabilityBoundingSet=`、`NoNewPrivileges=true`、`IPAddressDeny=any`、`IPAddressAllow=localhost`、`MemoryMax=512M`、`SystemCallFilter=@system-service`。
 
 ### 6.3 运维面板 Web 安全基线
 
 本地管理面板虽仅通过 `127.0.0.1:9091` + SSH 隧道访问，仍按高标准 Web 安全规范强制加固：
 
 1. **凭据与认证安全**：
-   - 无任何硬编码默认密码或密钥；首次启动通过 `crypto.randomBytes(24)` 生成高强度一次性面板 Token，**仅在 TTY 终端显示一次**，磁盘 `data/dashboard-token` 仅存储带随机 16 字节盐的 **`scrypt` 哈希**（权限 `0600`），校验使用 `crypto.timingSafeEqual`。
+   - 无任何硬编码默认密码或密钥；首次启动通过 `crypto.randomBytes(24)` 生成高强度一次性面板 Token，**仅在 TTY 终端显示一次**，磁盘 `data/private/dashboard-token` 仅存储带随机 16 字节盐的 **`scrypt` 哈希**（权限 `0600`），校验使用 `crypto.timingSafeEqual`。
    - 登录接口实行严格速率限制（同 IP 连续失败 5 次锁定 5 分钟并返回 `429`），且服务器端**严禁记录明文或错误尝试的 Token**。
-   - 认证成功后签发绑定过期时间的 HMAC 会话 Cookie（空闲超时 **24 小时**，绝对过期 **7 天**）；支持主动登出失效及执行 `node scripts/token.js` 后全局立即踢出所有旧会话。
+   - 认证成功后签发绑定过期时间的 HMAC 会话 Cookie（空闲超时 **24 小时**，绝对过期 **7 天**）；Cookie 的 HMAC 签名密钥纳入 `data/private/dashboard-token` 中的随机盐/版本号，常驻进程在校验时检测文件 `mtimeMs`（缓存 1s 或 `fs.watch`），确保独立进程执行 `node scripts/token.js` 重置 Token 后，**所有旧会话跨进程立即失效踢出**。
    - Cookie 属性设置：`HttpOnly; SameSite=Strict; Path=/`；当通过 HTTPS 访问时自动启用 `__Host-` 前缀与 `Secure` 标志。
      - `TODO(security)`：当操作员直接通过 SSH 端口转发以明文 `http://127.0.0.1:9091` 访问时，浏览器不会在非 HTTPS 回环外环境接受非安全上下文的 `__Host-` + `Secure` Cookie（现代 Chromium/Firefox 对 `127.0.0.1` 视作安全上下文允许 `Secure`，但为兼容各类隧道转发，设计中需根据 `X-Forwarded-Proto` 或显式配置 `DASH_SECURE_COOKIE` 切换，且仅限 loopback）。
    - `TODO(security)`：作为单运维人员经 SSH 本地隧道访问的极简工具，暂不接入 OAuth2/OIDC 与第三方 MFA，后续若开放多用户协作需补充 OIDC 与 RBAC。
@@ -548,6 +648,7 @@ services:
    - 校验 `Host` 请求头严格匹配 `^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$`，非本地 Host 一律返回 `403`。
    - 所有状态变更请求（`POST /login`、`POST /logout`、`POST /api/runs`、`POST /api/lang`）同时校验：
      - 双重提交 + 同步器 CSRF Token（Cookie + `X-CSRF-Token` Header，使用 `timingSafeEqual` 校验，缺失或不一致拒绝 `403`）；
+     - **登录前 CSRF 引导（兼容无 `unsafe-inline` 严格 CSP）**：`GET /login` 时下发预登录 `HttpOnly` 随机 `nonce` Cookie，并在 `<meta name="csrf-token">` 中输出 `HMAC(secret, nonce)` 由外置 `login.js` 读取并随 `POST /login` 提交；登录成功后立即轮换 Session ID 与 CSRF Token；
      - `Origin` 必须匹配当前本地来源且 `Content-Type` 必须为 `application/json`。
 3. **严格 HTTP 安全响应头与方法白名单**：
    - 面板仅允许 `GET`、`HEAD`、`POST`（禁用 `PUT`、`DELETE`、`TRACE`）。
@@ -570,64 +671,73 @@ services:
 
 ### 7.1 1C / 1G / 15G VPS 标准上线流程
 
-1. **宿主机预备**：
-   - 确认 1 GB Swap 已启用（`swapon --show`），防止短时突发峰值杀进程。
-   - 开启 UFW：仅放行 `22/tcp`（建议限定运维 IP）、`80/tcp`、`443/tcp`（以及可选的 `2222/tcp`、`63790/tcp`），**严禁放行 `9091/tcp`**。
-2. **域名与语言模式选择**：
-   - **有闲置域名 + Cloudflare**：将 `@` 与 `*` A 记录设为 **DNS Only（灰云）** 指向 VPS（避免橙云代理隐藏真实攻击者 IP 和 TLS 指纹），Certbot DNS-01 签发泛域名证书，`HOST_MODE=auto`。
-   - **纯 IP / 单域名测试**：无需泛域名证书，`HOST_MODE=auto` 自动走 `/h/<label>/...` 路径虚拟主机模式，立即可用。
+1. **宿主机预备（`setup-vps.sh` 标准顺序）**：
+   - 检测现有 Swap（`swapon --show`）：**若已启用 ≥ 1 GB Swap（如已有 4 GB Swap），直接复用并跳过创建 `/swapfile`**；否则创建 1 GB `/swapfile`。建议设置 `vm.swappiness=10` 以优先保留活跃 V8 堆在物理内存。
+   - 预先创建分层数据与状态目录并设置最小属主权限：
+     - `data/private`、`data/events`、`data/capture`、`data/state`、`data/archives` → `chown 10001:10001`、`chmod 700`
+     - `data/alerts` → `chown 10001:10002`、`chmod 750`
+     - `shipper-state` → `chown 10002:10002`、`chmod 700`
+   - 开启 UFW：仅放行 `22/tcp`（建议限定运维 IP）、`80/tcp`、`443/tcp`（以及可选的 `2222/tcp`、`63790/tcp`），**严禁放行 `9091/tcp`**；并添加宿主机防火墙规则阻断 `trap_internal` 网段主动访问宿主机网桥端口。
+2. **域名、证书与语言模式选择**：
+   - **有闲置域名 + Cloudflare**：将 `@` 与 `*` A 记录设为 **DNS Only（灰云）** 指向 VPS（避免橙云代理隐藏真实攻击者 IP 和 TLS 指纹），Certbot DNS-01 签发泛域名证书并只读挂载 `/etc/letsencrypt:/etc/letsencrypt:ro`，续签 hook 执行 `docker compose exec nginx nginx -s reload`，`HOST_MODE=auto`。
+   - **纯 IP / 单域名测试**：无需泛域名证书，使用 HTTP-only 版 `nginx.conf`（仅监听 `80` 并移除 `443` 映射与证书挂载），`HOST_MODE=auto` 自动走 `/h/<label>/...` 路径虚拟主机模式，立即可用。
    - **语言配置**：设置 `TRAP_LANG=en|zh-CN|bilingual` 设定迷宫企业生态语言；设置 `DASH_LANG=auto|en|zh-CN` 设定面板默认语言。
 3. **启动与观测**：
    - 执行 `docker compose up -d --build` 启动双容器。
    - 生成面板 Token：`docker compose exec agenttrap node scripts/token.js`。
    - 运维机建立加密隧道：`ssh -N -L 9091:127.0.0.1:9091 user@vps-ip`，浏览器访问 `http://127.0.0.1:9091`。
 4. **重置迷宫世界**：
-   - 执行 `deploy/reset.sh`：自动将旧 `data/secret` 与日志归档后生成新密钥，所有主机名、员工名、Token 格式瞬间全部洗牌。
+   - 执行 `deploy/reset.sh`：自动将旧 `data/private/secret` 与日志归档至 `data/archives/`（硬上限保留最近 **2 份 / 200 MB**）后生成新密钥，所有主机名、员工名、Token 格式重新派生。
 
 ### 7.2 验收与安全验证计划（Verification Plan）
 
 编码完成后，必须依次通过以下四大类自动化验证（**所有测试服务器仅允许监听 `127.0.0.1`，严禁在测试中绑定 `0.0.0.0`**）：
 
-#### A. 功能、确定性与双语验证
-1. **确定性验证**：同一 `secret` + 同一 `sid` 连续请求同一迷宫主机或 `/handover/` 谜题两次，响应内容与派生 Token 字节级一致；切换 `secret` 后全网主机与 Token 完全变化。
+#### A. 功能、四层确定性与双语验证
+1. **四层确定性验证（固定测试时钟 `clock()`）**：在固定时钟下验证基础实体与历史记录字节级一致；推进 `clock()` 验证跨日、跨月、跨年、闰年、夏令时、时钟回拨、容器重启及模型版本变更下不变量持续成立；切换 `secret` 后全网主机与 Token 完全变化。
 2. **双模路由闭环验证**：分别在 `HOST_MODE=wildcard` 和 `HOST_MODE=path` 下执行完整链路：`/AGENTS.md` → `POST /mcp` (`tools/call`) → 拿到带水印 Token → 访问派生 `vault` / `git` / `/handover/` → 确认面板记录完整探索深度与同一操作者归并。
 3. **双语双平面验证**：
    - 控制面：验证 `Accept-Language: zh-CN` 与 `en` 下返回正确字典与格式化日期，切换按钮无刷新生效；验证 `ALERT_LANG=zh-CN` 与 `en` 生成准确告警正文。
    - 诱捕面：分别在 `TRAP_LANG=en`、`zh-CN`、`bilingual` 下验证花名册、`/AGENTS.md`、MCP 工具返回值符合当地企业语境且 API JSON 键名保持纯英文。
-4. **AI 指纹与 5 级风险验证**：构造 31 类代表性 UA/Header 验证 `identifyFromHeaders()` 准确率与置信度；验证 SQLi/XSS/SSRF 触发高风险分且产生对应 `alerts.jsonl` 记录；验证带诱饵 AI Agent 不被软防火墙误杀。
-5. **协议闭环验证**：连接本地 `127.0.0.1:63790` 执行 `PING`、`INFO`、`KEYS *`、`GET` 拿到水印 HTTP URL 并成功访问 HTTP 迷宫；连接 `127.0.0.1:2222` 验证 RFC 4253 预横幅拖延并正确捕获客户端版本后超时优雅断开。
+4. **多类别指纹与风险解耦验证**：以代码指纹库自动统计的全部样本验证 `identifyFromHeaders()` 准确率，确认 Observed / Inferred / `risk_score` 三者独立输出；验证 SQLi/XSS/SSRF 触发高风险分且产生带 `event_id` 的 `alerts.jsonl` 记录；验证满足豁免条件的会话不被软防火墙误杀。
+5. **协议闭环与 PROXY Protocol 验证**：连接本地 `127.0.0.1:63790` 执行 `PING`、`INFO`、`KEYS *`、`GET` 拿到水印 HTTP URL 并成功访问 HTTP 迷宫；连接 `127.0.0.1:2222` 验证 RFC 4253 预横幅拖延并正确捕获客户端版本后超时优雅断开；验证经 Nginx `stream` 转发后真实源 IP 完整保留、伪造非受控来源的 PROXY Protocol 头被拒绝，且达到 `MAX_SSH_CONNS` / `MAX_REDIS_CONNS` 上限时不影响 HTTP 与 `:9091` 面板。
+6. **跨主机水印 Token 与 MCP 互操作性验证**：验证同一 `sid` 在不同主机生成的异构 Token 无可观测相同片段，且持主机 A Token 打主机 B 能以 O(1) 识别为合法 `stray` 凭证并归因；验证 MCP `notifications/initialized` 返回 **`202 Accepted` 空体**、`initialize` 返回 `Mcp-Session-Id` 与 `MCP-Protocol-Version`、异常 `Origin` 默认仅记遥测（`MCP_ENFORCE_ORIGIN=1` 时拒绝）、`GET /mcp` 返回 `405` 及 `-32600/-32601/-32602` 错误码。
 
-#### B. 高逼真度审计验证（`scripts/audit.js`）
-- 运行 `node scripts/audit.js`（分别覆盖 `wildcard`/`path` 与 `en`/`zh-CN`/`bilingual` 组合），确认全部 **17 项检查输出 `0 GIVEAWAY`**（无统一前缀、无整百总数、无人员 ID 冲突、无死水时间线、无错配状态行、无中英文敏感词泄露）。
+#### B. 分级反穿帮审计验证（`scripts/audit.js`）
+- 运行 `node scripts/audit.js`（分别覆盖 `wildcard`/`path` 与 `en`/`zh-CN`/`bilingual` 组合），要求 **`0 Critical Errors`**（全部 `Error` 级检查通过，含业务不变量、人员一致、敏感词清零、AI 端到端可用），并人工复核 `Warning` 级统计分布报告。
 
-#### C. 1C / 1G / 15G 极限资源压测
-- 使用 `scripts/sim.js` 模拟高并发（200 并发突发 + 连续 10,000 次迷宫深度爬取）：
-  - 观测 `agenttrap` 进程 RSS 内存始终低于 **150 MB**，且不发生 V8 OOM；
+#### C. 1C / 1G / 15G 极限资源、冷启动与 24h 稳定性基准（设计目标待实测）
+- 使用 `scripts/sim.js` 模拟高并发（200 并发突发 + 连续 10,000 次迷宫深度爬取）并开展 **≥ 24 小时持续运行测试**，记录硬件规格、数据规模与持续时间：
+  - 目标：采集 `agenttrap` 进程 RSS（目标 **< 150 MB**）、**Event Loop 延迟、GC 暂停时间、打开文件描述符（FD）数量**，确认无持续泄漏或 V8 OOM；
+  - 构造接近 150 MB 的历史 `events.jsonl` 重启进程，验证流式回放冷启动期间 RSS 仍达标；
   - 验证限流生效（`429` 计数合并写入而非磁盘暴涨）；
-  - 调小测试上限（如 1 MB）验证 `events.jsonl` 与 `capture/` 到达硬上限后自动停止/轮转，不会占满磁盘。
+  - 调小测试上限验证 `events/`、`alerts/`（10 MB 2 分片）、`capture/`（500 MB / 7 天 TTL）与 `archives/`（2 份 / 200 MB）到达硬上限后自动停止/轮转。
 
-#### D. 安全验证（Security Verification）
-1. **物理零出网验证**：在已启动的 `agenttrap` 容器内执行向公网与宿主机网关的连接探测（如 Node 发起 `fetch('https://1.1.1.1')` / `net.connect`），必须立即失败（`ENETUNREACH` / `ECONNREFUSED`），证明 `internal: true` 隔离有效。
-2. **只读根文件系统与权限验证**：在 `agenttrap` 容器内验证非 root UID `10001`、尝试向 `/app/src` 或 `/etc` 写入失败（`EROFS`）、Capabilities 为空。
-3. **PII 脱敏验证**：开启 `TRAP_CAPTURE=1` 后发送包含模拟卡号、私钥、`Authorization: Bearer real_secret` 的请求，检查落盘文件确认明文已被 `[REDACTED:...]` 替换。
-4. **面板 Web 安全验证**：
+#### D. 分层安全验证（Security Verification）
+1. **分层网络隔离验证**：在已启动的 `agenttrap` 容器内分别验证 **IPv4、IPv6、DNS、公网连接、宿主机网桥网关地址** 与其他容器端口探测；公网出站与宿主机网桥访问均须被拒（`ENETUNREACH` / `ECONNREFUSED` / 超时）。
+2. **只读根文件系统与权限分离验证**：在 `agenttrap` 容器内验证非 root UID `10001`、`/app/src` 与 `/etc` 只读（`EROFS`）、Capabilities 为空；在 **`alert-shipper` 容器（UID `10002`）内验证无法读取 `private/secret`、`dashboard-token`、`events/`、`capture/` 与 `state/`**，仅能读取 `/app/alerts/`。
+3. **数据最小化、`best-effort` 脱敏与 `alert-shipper` 验证**：验证默认 `TRAP_CAPTURE=0` 时 `events.jsonl` 不包含原始 `Cookie`/`Authorization`/Body；开启 `TRAP_CAPTURE=1` 验证已知格式敏感字段替换为 `[REDACTED:...]`；验证 `alert-shipper` **At-Least-Once** 投递（`event_id` 唯一、崩溃重启从位点续传、轮转截断重置偏移、超限上报 `dropped_alerts`），且单次 `lookup` 拦截 IPv4/IPv6 保留地址与 DNS Rebinding（TOCTOU）。
+4. **面板 Web 安全与 Compose 联动验证**：
+   - 验证 Docker Compose 模式下 `DASH_BIND=0.0.0.0` + Nginx 透传 `Host $http_host` 可经宿主机 `127.0.0.1:9091` 正常访问，而公网/非回环端口不可直连；
    - 非 `localhost/127.0.0.1` 的 `Host` 头请求面板返回 `403`；
-   - 无 CSRF Token 或错误 `Origin` 的 `POST /login`、`POST /logout`、`POST /api/runs`、`POST /api/lang` 均返回 `403`；
+   - 验证 `GET /login` 下发预登录 `nonce` Cookie 与 `<meta name="csrf-token">`，无 CSRF Token 或错误 `Origin` 的 `POST /login`、`POST /logout`、`POST /api/runs`、`POST /api/lang` 均返回 `403`；
+   - 验证独立进程执行 `scripts/token.js` 后，常驻进程立即踢出所有旧会话 Cookie；
    - 连续 6 次错误 Token 登录触发 `429` 锁定；
    - 校验所有面板响应包含完整 `Content-Security-Policy`（无 `unsafe-inline`）、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`；
    - 注入 `<img src=x onerror=alert(1)>` 作为恶意 User-Agent 或 MCP `clientInfo`，在面板中英文双语切换渲染校验中确认其始终作为纯文本转义呈现，无任何脚本执行。
 
 ---
 
-## 8. 分阶段实施路线图
+## 8. 安全左移的分阶段实施路线图
 
 | 阶段 | 核心交付模块 | 阶段验收标准 |
 |---|---|---|
-| **Phase 1：确定性内核、双模迷宫与双语基座** | `config.js`、`i18n.js`、`locales/*`、`world.js`、`maze.js`、`trap.js` | 完成 3 套企业画像、8 类异构服务、`/handover/` 谜题、异构水印 Token、`HOST_MODE=auto` 与 `TRAP_LANG=en\|zh-CN\|bilingual` 单元测试 |
-| **Phase 2：AI 指纹与原生诱捕面** | `fingerprint.js`、`risk.js`、`surfaces.js` | 覆盖 31 款 AI 指纹、5 级风险评估、双语 `/AGENTS.md`、标准 `POST /mcp` JSON-RPC 2.0、SSRF 元数据与无限数据集闭环 |
-| **Phase 3：轻量协议、有界遥测与解耦告警** | `protocols.js`、`telemetry.js`、`alerts.js`、`scripts/alert-shipper.js` | 完成纯 `node:net` SSH Tarpit + Redis RESP 联动；完成跨 IP 归并、Token 消耗估算、PII 脱敏、双语告警与磁盘封顶轮转 |
-| **Phase 4：加固双语面板、反穿帮审计与部署上线** | `access.js`、`dashboard.js`、`ui/*`、`scripts/audit.js`、`scripts/sim.js`、`deploy/*`、`test/*` | 通过全部 17 项 `audit.js` 审计、Docker Compose 双容器零出网验证、1G1C 压测及全部安全测试用例 |
+| **Phase 0：安全边界、隔离基座与测试框架** | 目录权限规范、Compose 网络与宿主机防火墙基线、字段白名单日志结构、可控 `clock()` 测试框架 | 分层隔离（含宿主机网桥）与 UID `10001`/`10002` 权限测试通过 |
+| **Phase 1：确定性内核、`freight` MVP 与双模迷宫** | `config.js`、`i18n.js`、`locales/*`、`world.js`、`maze.js`、`trap.js` | 完成 `freight` 单画像（预留 `fintech`/`cloud` 扩展）、业务不变量、8 类异构服务、核心 `/handover/` 谜题、水印 Token、`HOST_MODE=auto` 与跨时间一致性测试 |
+| **Phase 2：AI 诱捕面、指纹与解耦风险引擎** | `fingerprint.js`、`risk.js`、`surfaces.js` | 30+ 多类别指纹（自动统计精确数量）、Observed/Inferred/Risk 解耦、双语 `/AGENTS.md`、MCP `2025-06-18` 核心子集、SSRF 元数据与无限数据集闭环 |
+| **Phase 3：轻量协议、双轨遥测与最小权限告警** | `protocols.js`、`telemetry.js`、`alerts.js`、`scripts/alert-shipper.js` | 纯 `node:net` SSH/Redis + PROXY Protocol；流式回放、观测/理论估算分离、独立 UID `10002` At-Least-Once 告警（`event_id` + 单次 `lookup` SSRF 防护）与全部磁盘封顶 |
+| **Phase 4：加固双语面板、分级审计与长期基准** | `access.js`、`dashboard.js`、`ui/*`、`scripts/audit.js`、`scripts/sim.js`、`deploy/*`、`test/*` | `audit.js` 达到 **`0 Critical Errors`**、跨进程 Token 撤销与 CSRF/CSP/XSS 验证通过、完成 24h 稳定性基准（RSS / Event Loop 延迟 / GC / FD）；按需扩展 `fintech`/`cloud` 画像 |
 
 ---
 
-*本文档为 AgentTrap 项目第一阶段架构与高逼真双语设计基线。经评审确认后，将严格按 Phase 1 → Phase 4 顺序推进实现与验证。*
+*本文档为 AgentTrap 设计修订基线。将严格按 **Phase 0 → Phase 4** 顺序推进实现与验证。*
