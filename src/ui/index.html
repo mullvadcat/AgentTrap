@@ -14,6 +14,8 @@
       <small data-i18n="subtitle">Low-Interaction Deception &amp; Telemetry Console</small>
     </div>
     <div class="actions">
+      <span id="runBadge" class="note"></span>
+      <button type="button" id="newRunBtn" data-i18n="newRun">New Run</button>
       <button type="button" id="langBtn">中文</button>
       <button type="button" id="refreshBtn" data-i18n="refresh">Refresh</button>
       <button type="button" id="logoutBtn" data-i18n="logout">Sign Out</button>
@@ -55,6 +57,23 @@
     <section class="card">
       <h2 data-i18n="mapHeading">Exploration Map</h2>
       <svg id="mapSvg" class="map-svg" viewBox="0 0 800 240" role="img" aria-label="Session host map"></svg>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="learnedHeading">Learned Paths</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="colPath">Path</th>
+              <th data-i18n="colHits">Hits</th>
+              <th data-i18n="colOk">2xx/3xx</th>
+              <th data-i18n="colSignals">Signals</th>
+            </tr>
+          </thead>
+          <tbody id="learnedBody"></tbody>
+        </table>
+      </div>
     </section>
   </main>
 

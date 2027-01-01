@@ -234,6 +234,7 @@ export function createSurfaceHandler({ world, config }) {
         signals,
         reveals: [],
         mcpSessionId: mcpSid,
+        mcpClientInfo: mcpClients.get(mcpSid) || null,
         isMcp: true,
       };
     }
@@ -251,8 +252,10 @@ export function createSurfaceHandler({ world, config }) {
 
     // Validate Mcp-Session-Id when provided on non-initialize requests
     const incomingMcpSid = headers['mcp-session-id'];
+    let mcpClientInfo = null;
     if (incomingMcpSid !== undefined && incomingMcpSid !== '') {
-      const check = verifyMcpSessionId(world.secret, incomingMcpSid);
+      const trimmedMcpSid = String(incomingMcpSid).trim();
+      const check = verifyMcpSessionId(world.secret, trimmedMcpSid);
       if (!check.valid) {
         return {
           ...jsonResp(404, { error: 'session_not_found', message: 'MCP session expired or invalid; re-initialize.' }),
@@ -261,6 +264,7 @@ export function createSurfaceHandler({ world, config }) {
           isMcp: true,
         };
       }
+      mcpClientInfo = mcpClients.get(trimmedMcpSid) || null;
     }
 
     // Notifications (no id field) must return 202 Accepted with empty body
@@ -361,6 +365,7 @@ export function createSurfaceHandler({ world, config }) {
         signals,
         reveals,
         mcpTool: toolName,
+        mcpClientInfo,
         isMcp: true,
       };
     }

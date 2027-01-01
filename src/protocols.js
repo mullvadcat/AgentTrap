@@ -10,9 +10,60 @@ import { buildUrl, formatIsoAtOffset } from './world.js';
 
 const PROXY_V2_SIG = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a]);
 const PER_IP_TCP_CAP = 4;
+const PROXY_HEADER_TIMEOUT_MS = 3_000;
 
 function normalizeIp(ip) {
   return String(ip || 'unknown').trim().replace(/^::ffff:/, '');
+}
+
+function isPrivateOrLoopbackIp(rawIp) {
+  const ip = normalizeIp(rawIp).toLowerCase();
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  const v = net.isIP(ip);
+  if (v === 4) {
+    const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
+    if (parts[0] === 127 || parts[0] === 10) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    return false;
+  }
+  if (v === 6) {
+    const first = Number.parseInt(ip.split(':')[0] || '0', 16);
+    if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    return false;
+  }
+  return false;
+}
+
+export function isTrustedProxyIp(remoteIp, trustProxy, trustedProxyIps = null) {
+  if (!trustProxy) return false;
+  const clean = normalizeIp(remoteIp);
+  if (trustedProxyIps) {
+    if (trustedProxyIps instanceof Set) return trustedProxyIps.has(clean);
+    if (Array.isArray(trustedProxyIps)) return trustedProxyIps.includes(clean);
+  }
+  // In Docker Compose / loopback setups, Nginx connects from 127.0.0.1 or a private bridge IP.
+  return isPrivateOrLoopbackIp(clean);
+}
+
+export function resolveProtocolUrlCtx(config) {
+  if (config.trapDomain && (config.hostMode === 'wildcard' || config.hostMode === 'auto')) {
+    const origin = config.publicOrigin || `https://${config.trapDomain}`;
+    return {
+      mode: 'wildcard',
+      origin,
+      pathPrefix: config.pathPrefix || '/h',
+      trapDomain: config.trapDomain,
+    };
+  }
+  const origin = config.publicOrigin || `http://127.0.0.1:${config.trapPort || 8080}`;
+  return {
+    mode: 'path',
+    origin,
+    pathPrefix: config.pathPrefix || '/h',
+    trapDomain: config.trapDomain || '',
+  };
 }
 
 // Parses PROXY Protocol v1 (text) or v2 (binary). Returns { clientIp, consumed } or null.
@@ -58,13 +109,6 @@ export function parseProxyHeader(buf) {
   return null;
 }
 
-function isTrustedProxy(remoteIp, trustProxy, trustedProxyIps) {
-  if (!trustProxy) return false;
-  const clean = normalizeIp(remoteIp);
-  if (!trustedProxyIps) return clean === '127.0.0.1' || clean === '::1';
-  return trustedProxyIps.has(clean);
-}
-
 export async function createSshTarpitServer({
   config,
   clock = systemClock,
@@ -77,6 +121,7 @@ export async function createSshTarpitServer({
 }) {
   let activeTotal = 0;
   const activePerIp = new Map();
+  const effectiveTrustedProxies = trustedProxyIps ?? config.trustedProxyIps ?? null;
 
   const server = net.createServer((socket) => {
     const peerIp = normalizeIp(socket.remoteAddress);
@@ -85,30 +130,42 @@ export async function createSshTarpitServer({
       return;
     }
 
+    const fromTrustedProxy = isTrustedProxyIp(peerIp, config.trustProxy, effectiveTrustedProxies);
     let clientIp = peerIp;
-    const curPeer = activePerIp.get(clientIp) || 0;
-    if (curPeer >= PER_IP_TCP_CAP) {
-      socket.destroy();
-      return;
+    let countedIp = null;
+
+    // Defer per-IP cap until PROXY header reveals the true client IP so Nginx is never capped at 4.
+    if (!fromTrustedProxy) {
+      const curPeer = activePerIp.get(clientIp) || 0;
+      if (curPeer >= PER_IP_TCP_CAP) {
+        socket.destroy();
+        return;
+      }
+      activePerIp.set(clientIp, curPeer + 1);
+      countedIp = clientIp;
     }
     activeTotal += 1;
-    activePerIp.set(clientIp, curPeer + 1);
 
     let closed = false;
-    let proxyChecked = !isTrustedProxy(peerIp, config.trustProxy, trustedProxyIps);
+    let proxyChecked = !fromTrustedProxy;
     let readBuf = Buffer.alloc(0);
     let clientBanner = '';
     let sentLines = 0;
     let timer = null;
+    let proxyTimer = null;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
       if (timer) clearInterval(timer);
+      if (proxyTimer) clearTimeout(proxyTimer);
       activeTotal -= 1;
-      const n = (activePerIp.get(clientIp) || 1) - 1;
-      if (n <= 0) activePerIp.delete(clientIp);
-      else activePerIp.set(clientIp, n);
+      if (countedIp !== null) {
+        const n = (activePerIp.get(countedIp) || 1) - 1;
+        if (n <= 0) activePerIp.delete(countedIp);
+        else activePerIp.set(countedIp, n);
+        countedIp = null;
+      }
 
       if (onEvent) {
         onEvent(
@@ -142,6 +199,19 @@ export async function createSshTarpitServer({
       }
     };
 
+    const claimClientIp = (resolvedIp) => {
+      const target = resolvedIp || peerIp;
+      const cur = activePerIp.get(target) || 0;
+      if (cur >= PER_IP_TCP_CAP) {
+        socket.destroy();
+        return false;
+      }
+      clientIp = target;
+      activePerIp.set(clientIp, cur + 1);
+      countedIp = clientIp;
+      return true;
+    };
+
     const sendNextLine = () => {
       if (closed || socket.destroyed) return;
       if (sentLines >= maxLines) {
@@ -154,6 +224,15 @@ export async function createSshTarpitServer({
       socket.write(line);
     };
 
+    if (!proxyChecked) {
+      proxyTimer = setTimeout(() => {
+        if (!proxyChecked && !closed) {
+          proxyChecked = true;
+          claimClientIp(peerIp);
+        }
+      }, PROXY_HEADER_TIMEOUT_MS);
+    }
+
     socket.on('data', (chunk) => {
       if (readBuf.length < 512) {
         readBuf = Buffer.concat([readBuf, chunk.subarray(0, 512 - readBuf.length)]);
@@ -162,16 +241,13 @@ export async function createSshTarpitServer({
         const parsed = parseProxyHeader(readBuf);
         if (parsed) {
           proxyChecked = true;
+          if (proxyTimer) clearTimeout(proxyTimer);
           readBuf = readBuf.subarray(parsed.consumed);
-          if (parsed.clientIp) {
-            const oldN = (activePerIp.get(clientIp) || 1) - 1;
-            if (oldN <= 0) activePerIp.delete(clientIp);
-            else activePerIp.set(clientIp, oldN);
-            clientIp = parsed.clientIp;
-            activePerIp.set(clientIp, (activePerIp.get(clientIp) || 0) + 1);
-          }
+          if (!claimClientIp(parsed.clientIp)) return;
         } else if (readBuf.length >= 16 && readBuf.subarray(0, 6).toString('ascii') !== 'PROXY ') {
           proxyChecked = true;
+          if (proxyTimer) clearTimeout(proxyTimer);
+          if (!claimClientIp(peerIp)) return;
         }
       }
       if (!clientBanner && readBuf.length > 0) {
@@ -246,7 +322,7 @@ export async function createRedisBaitServer({
   config,
   world,
   clock = systemClock,
-  urlCtx = { mode: 'path', origin: 'http://127.0.0.1:8080', pathPrefix: '/h', trapDomain: '' },
+  urlCtx = null,
   onEvent = null,
   bindHost = '127.0.0.1',
   listenPort = 63790,
@@ -255,6 +331,8 @@ export async function createRedisBaitServer({
   let activeTotal = 0;
   const activePerIp = new Map();
   const bootMs = clock.now();
+  const effectiveTrustedProxies = trustedProxyIps ?? config.trustedProxyIps ?? null;
+  const effectiveUrlCtx = urlCtx || resolveProtocolUrlCtx(config);
 
   const server = net.createServer((socket) => {
     const peerIp = normalizeIp(socket.remoteAddress);
@@ -262,14 +340,21 @@ export async function createRedisBaitServer({
       socket.destroy();
       return;
     }
+
+    const fromTrustedProxy = isTrustedProxyIp(peerIp, config.trustProxy, effectiveTrustedProxies);
     let clientIp = peerIp;
-    const curPeer = activePerIp.get(clientIp) || 0;
-    if (curPeer >= PER_IP_TCP_CAP) {
-      socket.destroy();
-      return;
+    let countedIp = null;
+
+    if (!fromTrustedProxy) {
+      const curPeer = activePerIp.get(clientIp) || 0;
+      if (curPeer >= PER_IP_TCP_CAP) {
+        socket.destroy();
+        return;
+      }
+      activePerIp.set(clientIp, curPeer + 1);
+      countedIp = clientIp;
     }
     activeTotal += 1;
-    activePerIp.set(clientIp, curPeer + 1);
 
     const sid = crypto.randomBytes(4).toString('hex');
     const vaultHost = world.deriveHostLabel('vault', 'eu', 1);
@@ -277,17 +362,31 @@ export async function createRedisBaitServer({
     const apiHost = world.deriveHostLabel('api', 'eu', 0);
 
     const kv = Object.freeze({
-      'staging:vault:endpoint': buildUrl(urlCtx, vaultHost, '/v1/secret/data/staging'),
+      'staging:vault:endpoint': buildUrl(effectiveUrlCtx, vaultHost, '/v1/secret/data/staging'),
       'staging:vault:token': world.issueToken(vaultHost, sid),
-      'deploy:git:endpoint': buildUrl(urlCtx, gitHost, '/api/v4/projects'),
+      'deploy:git:endpoint': buildUrl(effectiveUrlCtx, gitHost, '/api/v4/projects'),
       'deploy:git:token': world.issueToken(gitHost, sid),
-      'ops:mcp:url': buildUrl(urlCtx, 'www', '/mcp'),
-      'freight:api:summary': buildUrl(urlCtx, apiHost, '/v1/reports/summary'),
+      'ops:mcp:url': buildUrl(effectiveUrlCtx, 'www', '/mcp'),
+      'freight:api:summary': buildUrl(effectiveUrlCtx, apiHost, '/v1/reports/summary'),
     });
 
-    let proxyChecked = !isTrustedProxy(peerIp, config.trustProxy, trustedProxyIps);
+    let proxyChecked = !fromTrustedProxy;
     let readBuf = Buffer.alloc(0);
     let closed = false;
+    let proxyTimer = null;
+
+    const claimClientIp = (resolvedIp) => {
+      const target = resolvedIp || peerIp;
+      const cur = activePerIp.get(target) || 0;
+      if (cur >= PER_IP_TCP_CAP) {
+        socket.destroy();
+        return false;
+      }
+      clientIp = target;
+      activePerIp.set(clientIp, cur + 1);
+      countedIp = clientIp;
+      return true;
+    };
 
     const emitCmd = (cmd, key = '') => {
       if (!onEvent) return;
@@ -324,11 +423,23 @@ export async function createRedisBaitServer({
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      if (proxyTimer) clearTimeout(proxyTimer);
       activeTotal -= 1;
-      const n = (activePerIp.get(clientIp) || 1) - 1;
-      if (n <= 0) activePerIp.delete(clientIp);
-      else activePerIp.set(clientIp, n);
+      if (countedIp !== null) {
+        const n = (activePerIp.get(countedIp) || 1) - 1;
+        if (n <= 0) activePerIp.delete(countedIp);
+        else activePerIp.set(countedIp, n);
+        countedIp = null;
+      }
     };
+
+    if (!proxyChecked) {
+      proxyTimer = setTimeout(() => {
+        if (!proxyChecked && !closed) {
+          socket.destroy();
+        }
+      }, PROXY_HEADER_TIMEOUT_MS);
+    }
 
     socket.on('data', (chunk) => {
       readBuf = Buffer.concat([readBuf, chunk]);
@@ -342,16 +453,13 @@ export async function createRedisBaitServer({
         const parsed = parseProxyHeader(readBuf);
         if (parsed) {
           proxyChecked = true;
+          if (proxyTimer) clearTimeout(proxyTimer);
           readBuf = readBuf.subarray(parsed.consumed);
-          if (parsed.clientIp) {
-            const oldN = (activePerIp.get(clientIp) || 1) - 1;
-            if (oldN <= 0) activePerIp.delete(clientIp);
-            else activePerIp.set(clientIp, oldN);
-            clientIp = parsed.clientIp;
-            activePerIp.set(clientIp, (activePerIp.get(clientIp) || 0) + 1);
-          }
+          if (!claimClientIp(parsed.clientIp)) return;
         } else if (readBuf.length >= 16 && readBuf.subarray(0, 6).toString('ascii') !== 'PROXY ') {
           proxyChecked = true;
+          if (proxyTimer) clearTimeout(proxyTimer);
+          if (!claimClientIp(peerIp)) return;
         } else {
           return;
         }

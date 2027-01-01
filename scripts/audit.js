@@ -71,10 +71,15 @@ export async function runAudit({
   const hostProfiles = [];
   const cookieCounts = new Map();
   const traceHeaderCounts = new Map();
+  const headerSetCounts = new Map();
   const errorSchemas = new Map();
   const totalsSeen = new Map();
   const prefixCounts = new Map();
   const sampleLatencies = [];
+  const timestampDeltas = [];
+  const messageBodies = [];
+  let roundTotalCount = 0;
+  let totalCheckedOrders = 0;
   let leakHits = 0;
 
   try {
@@ -120,6 +125,8 @@ export async function runAudit({
       const tok = world.issueToken(label, 'aabbccdd');
       const rStatus = await reqFor(label, '/', 'GET');
       sampleLatencies.push({ bytes: Buffer.byteLength(rStatus.body), ms: rStatus.ms });
+      const hdrSig = Object.keys(rStatus.headers).sort().join(',');
+      headerSetCounts.set(hdrSig, (headerSetCounts.get(hdrSig) || 0) + 1);
       if (FORBIDDEN_RE.test(rStatus.body)) leakHits += 1;
 
       const rAdmin = await reqFor(label, '/admin', 'GET');
@@ -162,6 +169,9 @@ export async function runAudit({
         for (const o of ordJson.items) {
           const cMs = Date.parse(o.created_at);
           if (cMs > prevCreated) invariantViolations += 1;
+          if (Number.isFinite(prevCreated) && Number.isFinite(cMs) && prevCreated > cMs) {
+            timestampDeltas.push(prevCreated - cMs);
+          }
           prevCreated = cMs;
           if (cMs > latestTs) latestTs = cMs;
           const owner = empMap.get(o.owner_id);
@@ -171,7 +181,12 @@ export async function runAudit({
           if (lineSum !== o.invoice.total_cents || o.invoice.refund_cents > o.invoice.paid_cents) {
             invariantViolations += 1;
           }
+          totalCheckedOrders += 1;
+          if (o.invoice.total_cents % 10000 === 0) roundTotalCount += 1;
           sumTotal += o.invoice.total_cents;
+        }
+        for (const msg of world.getMessages(p.unit, clock.now())) {
+          messageBodies.push(msg.body);
         }
         if (repJson.order_count !== ordJson.items.length || repJson.total_cents !== sumTotal) {
           invariantViolations += 1;
@@ -267,9 +282,19 @@ export async function runAudit({
     if (topHdr / labels.length > 0.5) {
       addFinding(findings, 3, 'Warning', 'header_prevalence', `${topHdr}/${labels.length} share one trace header`);
     }
+    const topHdrSet = Math.max(...headerSetCounts.values());
+    if (labels.length >= 6 && topHdrSet / labels.length > 0.65) {
+      addFinding(findings, 4, 'Warning', 'header_set_duplication', `${topHdrSet}/${labels.length} share identical response header sets`);
+    }
     const topErr = Math.max(...errorSchemas.values());
     if (topErr / labels.length > 0.5) {
       addFinding(findings, 5, 'Warning', 'error_schema_uniformity', `${topErr}/${labels.length} share one error schema`);
+    }
+    if (totalCheckedOrders >= 10 && roundTotalCount / totalCheckedOrders > 0.5) {
+      addFinding(findings, 6, 'Warning', 'round_order_totals', `${roundTotalCount}/${totalCheckedOrders} orders have round-100 totals`);
+    }
+    if (timestampDeltas.length >= 5 && new Set(timestampDeltas).size <= 1) {
+      addFinding(findings, 9, 'Warning', 'uniform_timestamp_intervals', 'All adjacent order timestamps share an identical delta');
     }
     if (universalAdminHits / labels.length > 1 / 6) {
       addFinding(findings, 12, 'Warning', 'universal_admin_path', `${universalAdminHits}/${labels.length} answered /admin`);
@@ -277,6 +302,28 @@ export async function runAudit({
     if (latestTs > 0 && clock.now() - latestTs > 2 * 86_400_000) {
       staleCount += 1;
       addFinding(findings, 13, 'Warning', 'stale_timeline', 'Latest record older than 2 days relative to test clock');
+    }
+    if (messageBodies.length >= 10 && new Set(messageBodies).size / messageBodies.length < 0.15) {
+      addFinding(findings, 14, 'Info', 'repetitive_boilerplate', `Only ${new Set(messageBodies).size} unique bodies across ${messageBodies.length} messages`);
+    }
+    if (sampleLatencies.length >= 8) {
+      const n = sampleLatencies.length;
+      const meanX = sampleLatencies.reduce((s, x) => s + x.bytes, 0) / n;
+      const meanY = sampleLatencies.reduce((s, x) => s + x.ms, 0) / n;
+      let num = 0;
+      let dx2 = 0;
+      let dy2 = 0;
+      for (const s of sampleLatencies) {
+        const dx = s.bytes - meanX;
+        const dy = s.ms - meanY;
+        num += dx * dy;
+        dx2 += dx * dx;
+        dy2 += dy * dy;
+      }
+      const corr = dx2 > 0 && dy2 > 0 ? num / Math.sqrt(dx2 * dy2) : 0;
+      if (corr > 0.85) {
+        addFinding(findings, 19, 'Warning', 'latency_bytes_correlation', `r=${corr.toFixed(2)} between response bytes and latency`);
+      }
     }
 
     addFinding(findings, 0, 'Info', 'summary', `hosts=${labels.length} mode=${hostMode} lang=${trapLang} stale=${staleCount}`);

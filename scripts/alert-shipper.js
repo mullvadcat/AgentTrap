@@ -214,6 +214,79 @@ export function createAlertShipper({
     return false;
   }
 
+  const MAX_READ_CHUNK = 64 * 1024;
+  const rotatedAlertsPath = path.join(alertsDir, 'alerts.jsonl.1');
+
+  async function drainFileRange(filePath, fileSize, startOffset, updateStateOffset) {
+    let offset = startOffset;
+    let delivered = 0;
+    let dropped = 0;
+    const fh = await fs.open(filePath, 'r');
+    try {
+      while (offset < fileSize) {
+        const toRead = Math.min(MAX_READ_CHUNK, fileSize - offset);
+        const buf = Buffer.allocUnsafe(toRead);
+        const { bytesRead } = await fh.read(buf, 0, toRead, offset);
+        if (bytesRead <= 0) break;
+        const slice = buf.subarray(0, bytesRead);
+        const text = slice.toString('utf8');
+        let idx = 0;
+        let lineFound = false;
+
+        while (idx < text.length) {
+          const nl = text.indexOf('\n', idx);
+          if (nl === -1) break;
+          lineFound = true;
+          const line = text.slice(idx, nl);
+          const lineBytes = Buffer.byteLength(`${line}\n`, 'utf8');
+          idx = nl + 1;
+          offset += lineBytes;
+
+          if (line.trim()) {
+            let alertObj;
+            try {
+              alertObj = JSON.parse(line);
+            } catch {
+              dropped += 1;
+              state.dropped_alerts += 1;
+              if (updateStateOffset) {
+                state.offset = offset;
+                await saveCheckpoint();
+              }
+              continue;
+            }
+            const ok = await deliverWithRetry(alertObj);
+            if (ok) {
+              delivered += 1;
+              state.delivered_alerts += 1;
+            } else {
+              dropped += 1;
+              state.dropped_alerts += 1;
+            }
+          }
+          if (updateStateOffset) {
+            state.offset = offset;
+            await saveCheckpoint();
+          }
+        }
+
+        if (!lineFound) {
+          if (bytesRead < MAX_READ_CHUNK) break;
+          offset += bytesRead;
+          dropped += 1;
+          state.dropped_alerts += 1;
+          if (updateStateOffset) {
+            state.offset = offset;
+            await saveCheckpoint();
+          }
+        }
+      }
+    } finally {
+      await fh.close();
+    }
+    return { delivered, dropped, endOffset: offset };
+  }
+
   async function pollOnce() {
     if (!webhookUrl) return { delivered: 0, dropped: 0, queueLag: 0 };
     let st;
@@ -227,66 +300,36 @@ export function createAlertShipper({
       throw err;
     }
 
-    // Handle file rotation or truncation cleanly
-    if (state.inode !== st.ino || st.size < state.offset) {
+    let delivered = 0;
+    let dropped = 0;
+
+    // Handle file rotation: drain any unread tail from alerts.jsonl.1 if its inode matches previous checkpoint
+    if (state.inode !== 0 && state.inode !== st.ino) {
+      try {
+        const stRot = await fs.stat(rotatedAlertsPath);
+        if (stRot.ino === state.inode && stRot.size > state.offset) {
+          const tail = await drainFileRange(rotatedAlertsPath, stRot.size, state.offset, false);
+          delivered += tail.delivered;
+          dropped += tail.dropped;
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
       state.inode = st.ino;
       state.offset = 0;
+      await saveCheckpoint();
+    } else if (state.inode === 0 || st.size < state.offset) {
+      state.inode = st.ino;
+      state.offset = 0;
+      await saveCheckpoint();
     }
 
     queueLag = Math.max(0, st.size - state.offset);
-    if (queueLag === 0) return { delivered: 0, dropped: 0, queueLag: 0 };
+    if (queueLag === 0) return { delivered, dropped, queueLag: 0 };
 
-    const fh = await fs.open(alertsPath, 'r');
-    let chunk;
-    try {
-      chunk = Buffer.alloc(queueLag);
-      const { bytesRead } = await fh.read(chunk, 0, queueLag, state.offset);
-      chunk = chunk.subarray(0, bytesRead);
-    } finally {
-      await fh.close();
-    }
-
-    let delivered = 0;
-    let dropped = 0;
-    let consumed = 0;
-    const text = chunk.toString('utf8');
-    let idx = 0;
-    while (idx < text.length) {
-      const nl = text.indexOf('\n', idx);
-      if (nl === -1) break; // Wait for complete line
-      const line = text.slice(idx, nl);
-      const lineBytes = Buffer.byteLength(`${line}\n`, 'utf8');
-      idx = nl + 1;
-      consumed += lineBytes;
-
-      if (!line.trim()) continue;
-      let alertObj;
-      try {
-        alertObj = JSON.parse(line);
-      } catch {
-        dropped += 1;
-        state.dropped_alerts += 1;
-        continue;
-      }
-
-      const ok = await deliverWithRetry(alertObj);
-      if (ok) {
-        delivered += 1;
-        state.delivered_alerts += 1;
-      } else {
-        dropped += 1;
-        state.dropped_alerts += 1;
-      }
-      // Advance checkpoint per complete line for At-Least-Once semantics
-      state.offset += consumed;
-      consumed = 0;
-      await saveCheckpoint();
-    }
-
-    if (consumed > 0) {
-      state.offset += consumed;
-      await saveCheckpoint();
-    }
+    const cur = await drainFileRange(alertsPath, st.size, state.offset, true);
+    delivered += cur.delivered;
+    dropped += cur.dropped;
     queueLag = Math.max(0, st.size - state.offset);
     return { delivered, dropped, queueLag };
   }

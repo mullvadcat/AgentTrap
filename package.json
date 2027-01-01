@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node src/main.js",
     "test": "node --test test/*.test.js",
+    "test:unit": "node --test test/phase0-*.test.js test/review-fixes.test.js",
     "test:phase0": "node --test test/phase0-*.test.js",
     "audit": "node scripts/audit.js",
     "sim": "node scripts/sim.js",

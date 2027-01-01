@@ -101,6 +101,32 @@ function readAlertWebhookUrl(env) {
   return parsed.toString();
 }
 
+function readPublicOrigin(env) {
+  const raw = env.TRAP_PUBLIC_ORIGIN;
+  if (raw === undefined || raw === '') return '';
+  const value = String(raw).trim().replace(/\/+$/, '');
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new RangeError('Invalid TRAP_PUBLIC_ORIGIN (malformed URL)');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new RangeError('Invalid TRAP_PUBLIC_ORIGIN (must use http:// or https://)');
+  }
+  return parsed.origin;
+}
+
+function readTrustedProxyIps(env) {
+  const raw = env.TRUSTED_PROXY_IPS;
+  if (raw === undefined || raw === '') return null;
+  const items = String(raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return items.length > 0 ? Object.freeze(items) : null;
+}
+
 export function loadConfig(env = process.env) {
   const trustProxy = readBool(env, 'TRUST_PROXY', false);
   const edgeSecret = env.TRAP_EDGE_SECRET === undefined ? '' : String(env.TRAP_EDGE_SECRET);
@@ -118,6 +144,7 @@ export function loadConfig(env = process.env) {
     dataDir,
     hostMode: readEnum(env, 'HOST_MODE', 'auto', HOST_MODES),
     trapDomain,
+    publicOrigin: readPublicOrigin(env),
     pathPrefix: readPathPrefix(env),
     profile: readEnum(env, 'TRAP_PROFILE', 'freight', PROFILES),
     trapLang: readEnum(env, 'TRAP_LANG', 'en', TRAP_LANGS),
@@ -128,6 +155,7 @@ export function loadConfig(env = process.env) {
     dashLang,
     dashSecureCookie: readEnum(env, 'DASH_SECURE_COOKIE', 'auto', SECURE_COOKIE_MODES),
     trustProxy,
+    trustedProxyIps: readTrustedProxyIps(env),
     edgeSecret,
     // Spec-compliant default for MCP 2025-06-18: reject invalid Origin headers when present.
     // Non-browser CLI agents that omit Origin continue to pass normally.

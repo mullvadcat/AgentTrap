@@ -215,13 +215,17 @@ export function createAccessManager({ privateDir, secret, secureCookieMode = 'au
     return crypto.createHmac('sha256', sessionKey).update('csrf\0').update(sessionId).digest('base64url');
   }
 
-  function issueSessionCookie(req, nowMs) {
+const SESSION_REFRESH_MS = 15 * 60_000;
+
+  function issueSessionCookie(req, nowMs, existing = null) {
     const tokenMeta = loadTokenFile();
     if (!tokenMeta) throw new Error('Dashboard token not initialized');
     const sessionKey = deriveSessionKey(tokenMeta);
-    const sessionId = crypto.randomBytes(16).toString('hex');
+    const sessionId = existing ? existing.id : crypto.randomBytes(16).toString('hex');
+    const iat = existing ? existing.iat : nowMs;
+    const exp = existing ? existing.exp : nowMs + SESSION_MAX_MS;
     const payload = Buffer.from(
-      JSON.stringify({ id: sessionId, iat: nowMs, last: nowMs, exp: nowMs + SESSION_MAX_MS }),
+      JSON.stringify({ id: sessionId, iat, last: nowMs, exp }),
       'utf8',
     ).toString('base64url');
     const sig = signPayload(sessionKey, payload);
@@ -261,10 +265,20 @@ export function createAccessManager({ privateDir, secret, secureCookieMode = 'au
     if (revokedSids.has(data.id)) return null;
     if (nowMs >= data.exp || nowMs - data.last >= SESSION_IDLE_MS) return null;
 
+    let refreshCookie = null;
+    if (nowMs - data.last >= SESSION_REFRESH_MS) {
+      refreshCookie = issueSessionCookie(req, nowMs, {
+        id: data.id,
+        iat: Number.isFinite(data.iat) ? data.iat : data.last,
+        exp: data.exp,
+      }).cookie;
+    }
+
     return {
       sessionId: data.id,
       csrf: computeSessionCsrf(sessionKey, data.id),
       sessionKey,
+      refreshCookie,
     };
   }
 
@@ -294,6 +308,7 @@ export function createAccessManager({ privateDir, secret, secureCookieMode = 'au
   return Object.freeze({
     isAllowedHost,
     isOriginAllowed,
+    isSecureCookie,
     checkLoginRate,
     recordLoginFailure,
     clearLoginFailure,

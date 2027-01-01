@@ -367,6 +367,8 @@ export function createBoundedJsonlWriter({
     rotated += 1;
   }
 
+  const MAX_BATCH_BYTES = 64 * 1024;
+
   async function drain() {
     if (flushing) return flushPromise;
     flushing = true;
@@ -374,20 +376,31 @@ export function createBoundedJsonlWriter({
       try {
         await ensureActiveSize();
         while (queue.length > 0) {
-          const item = queue.shift();
-          queueBytes -= item.byteLen;
-          if (currentSize > 0 && currentSize + item.byteLen > maxBytes) {
+          if (currentSize > 0 && currentSize + queue[0].byteLen > maxBytes) {
             await rotateFiles();
+          }
+          const batchLines = [];
+          let batchBytes = 0;
+          let batchCount = 0;
+          while (queue.length > 0) {
+            const next = queue[0];
+            if (batchCount > 0 && (batchBytes + next.byteLen > MAX_BATCH_BYTES || currentSize + batchBytes + next.byteLen > maxBytes)) {
+              break;
+            }
+            queue.shift();
+            queueBytes -= next.byteLen;
+            batchLines.push(next.line);
+            batchBytes += next.byteLen;
+            batchCount += 1;
           }
           const fh = await fsp.open(activePath, 'a', fileMode);
           try {
-            await fh.write(item.line, null, 'utf8');
+            await fh.write(batchLines.join(''), null, 'utf8');
           } finally {
             await fh.close();
           }
-          await chmodBestEffort(activePath, fileMode);
-          currentSize += item.byteLen;
-          written += 1;
+          currentSize += batchBytes;
+          written += batchCount;
         }
       } finally {
         flushing = false;
@@ -410,8 +423,9 @@ export function createBoundedJsonlWriter({
     queue.push({ line, byteLen });
     queueBytes += byteLen;
     // Schedule asynchronous drain without blocking the request path.
-    drain().catch(() => {
+    drain().catch((err) => {
       dropped += 1;
+      process.stderr.write(`[storage] writer drain failed (${safeName}): ${err?.message || err}\n`);
     });
     return true;
   }
@@ -429,6 +443,146 @@ export function createBoundedJsonlWriter({
 
   function getStats() {
     return Object.freeze({ activePath, queueBytes, written, dropped, rotated, currentSize });
+  }
+
+  return Object.freeze({ write, flush, close, getStats });
+}
+
+const DAILY_FILE_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+const DAY_MS = 86_400_000;
+
+export async function pruneCaptureDir(dir, { maxBytes, maxAgeDays = 7, clock = systemClock } = {}) {
+  const entries = await fsp.readdir(dir).catch(() => []);
+  const nowDayMs = Date.parse(`${clock.dateUTC()}T00:00:00.000Z`);
+  const cutoffMs = nowDayMs - maxAgeDays * DAY_MS;
+  const files = [];
+  let totalBytes = 0;
+  let removed = 0;
+
+  for (const name of entries) {
+    const m = name.match(DAILY_FILE_RE);
+    if (!m) continue;
+    const filePath = resolveWithin(dir, name);
+    const fileDayMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+    if (Number.isFinite(fileDayMs) && fileDayMs < cutoffMs) {
+      await fsp.unlink(filePath).catch(() => {});
+      removed += 1;
+      continue;
+    }
+    try {
+      const st = await fsp.stat(filePath);
+      files.push({ name, filePath, size: st.size });
+      totalBytes += st.size;
+    } catch {
+      // Ignore vanished file
+    }
+  }
+
+  files.sort((a, b) => a.name.localeCompare(b.name));
+  while (maxBytes > 0 && totalBytes > maxBytes && files.length > 1) {
+    const oldest = files.shift();
+    await fsp.unlink(oldest.filePath).catch(() => {});
+    totalBytes -= oldest.size;
+    removed += 1;
+  }
+  return { removed, remainingBytes: totalBytes };
+}
+
+export function createDailyCaptureWriter({
+  dir,
+  maxBytes,
+  maxAgeDays = 7,
+  fileMode = 0o600,
+  maxQueueBytes = 2 * 1024 * 1024,
+  maxLineBytes = 16_384,
+  clock = systemClock,
+}) {
+  const queue = [];
+  let queueBytes = 0;
+  let dropped = 0;
+  let written = 0;
+  let flushing = false;
+  let closed = false;
+  let flushPromise = null;
+  let activeDate = '';
+  let lastPruneMs = 0;
+
+  async function drain() {
+    if (flushing) return flushPromise;
+    flushing = true;
+    flushPromise = (async () => {
+      try {
+        while (queue.length > 0) {
+          const day = clock.dateUTC();
+          const dayChanged = day !== activeDate;
+          const targetPath = resolveWithin(dir, `${day}.jsonl`);
+          const batchLines = [];
+          let batchCount = 0;
+          let batchBytes = 0;
+          while (queue.length > 0 && batchBytes < 64 * 1024) {
+            const item = queue.shift();
+            queueBytes -= item.byteLen;
+            batchLines.push(item.line);
+            batchBytes += item.byteLen;
+            batchCount += 1;
+          }
+          const fh = await fsp.open(targetPath, 'a', fileMode);
+          try {
+            await fh.write(batchLines.join(''), null, 'utf8');
+          } finally {
+            await fh.close();
+          }
+          if (dayChanged) {
+            await chmodBestEffort(targetPath, fileMode);
+            activeDate = day;
+          }
+          written += batchCount;
+          const nowMs = clock.now();
+          if (dayChanged || nowMs - lastPruneMs >= 60_000) {
+            lastPruneMs = nowMs;
+            await pruneCaptureDir(dir, { maxBytes, maxAgeDays, clock });
+          }
+        }
+      } finally {
+        flushing = false;
+      }
+    })();
+    return flushPromise;
+  }
+
+  function write(record) {
+    if (closed) {
+      dropped += 1;
+      return false;
+    }
+    const line = `${JSON.stringify(record)}\n`;
+    const byteLen = Buffer.byteLength(line, 'utf8');
+    if (byteLen > maxLineBytes || queueBytes + byteLen > maxQueueBytes) {
+      dropped += 1;
+      return false;
+    }
+    queue.push({ line, byteLen });
+    queueBytes += byteLen;
+    drain().catch((err) => {
+      dropped += 1;
+      process.stderr.write(`[storage] capture drain failed: ${err?.message || err}\n`);
+    });
+    return true;
+  }
+
+  async function flush() {
+    while (queue.length > 0 || flushing) {
+      await drain();
+    }
+  }
+
+  async function close() {
+    closed = true;
+    await flush();
+  }
+
+  function getStats() {
+    return Object.freeze({ dir, activeDate, queueBytes, written, dropped });
   }
 
   return Object.freeze({ write, flush, close, getStats });

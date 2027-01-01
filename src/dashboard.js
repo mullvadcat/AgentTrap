@@ -1,6 +1,6 @@
 // Hardened loopback/internal dashboard backend.
 // Enforces Host allowlist, method allowlist, strict CSP (no unsafe-inline/eval),
-// Origin + Synchronizer/Double-Submit CSRF checks, and zero secret exposure.
+// Origin + Synchronizer/Double-Submit CSRF checks, sliding session refresh, and zero secret exposure.
 
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -75,11 +75,20 @@ function sendHtml(res, status, html, extraHeaders = {}, method = 'GET') {
   res.end(method === 'HEAD' ? undefined : buf);
 }
 
+function mergeCookieHeaders(extraHeaders, refreshCookie) {
+  if (!refreshCookie) return extraHeaders;
+  const existing = extraHeaders['Set-Cookie'];
+  if (!existing) return { ...extraHeaders, 'Set-Cookie': refreshCookie };
+  const list = Array.isArray(existing) ? [...existing, refreshCookie] : [existing, refreshCookie];
+  return { ...extraHeaders, 'Set-Cookie': list };
+}
+
 export async function createDashboardServer({
   config,
   manifest,
   secret,
   privateDir,
+  stateDir = null,
   telemetry = null,
   clock = systemClock,
   phase = 4,
@@ -94,156 +103,135 @@ export async function createDashboardServer({
   });
   const loginTpl = await fsp.readFile(resolveWithin(UI_DIR, 'login.html'), 'utf8');
   const indexTpl = await fsp.readFile(resolveWithin(UI_DIR, 'index.html'), 'utf8');
+  const staticCache = new Map();
+  for (const filename of Object.keys(STATIC_FILES)) {
+    staticCache.set(filename, await fsp.readFile(resolveWithin(UI_DIR, filename)));
+  }
+
   let runCounter = 1;
+  const runsStatePath = stateDir ? resolveWithin(stateDir, 'runs.json') : null;
+  if (runsStatePath) {
+    try {
+      const saved = JSON.parse(await fsp.readFile(runsStatePath, 'utf8'));
+      if (Number.isInteger(saved?.run_id) && saved.run_id >= 1) {
+        runCounter = saved.run_id;
+      }
+    } catch {
+      // ignore missing/corrupt optional state
+    }
+  }
+
+  async function persistRunCounter() {
+    if (!runsStatePath) return;
+    const tmp = `${runsStatePath}.tmp.${process.pid}`;
+    await fsp.writeFile(tmp, `${JSON.stringify({ run_id: runCounter, updated_at: clock.iso() })}\n`, { mode: 0o600 });
+    await fsp.rename(tmp, runsStatePath);
+  }
 
   const server = http.createServer(async (req, res) => {
-    const method = req.method || 'GET';
-    if (method !== 'GET' && method !== 'HEAD' && method !== 'POST') {
-      sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, HEAD, POST' });
-      return;
-    }
-
-    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    const reqPath = parsedUrl.pathname;
-
-    // Internal container healthcheck endpoint (never exposes secrets)
-    if (reqPath === '/healthz' && (method === 'GET' || method === 'HEAD')) {
-      const body = JSON.stringify({
-        status: 'ok',
-        phase,
-        schema_version: manifest.schema_version,
-        world_version: manifest.world_version,
-        profile: manifest.profile,
-        epoch: manifest.epoch,
-        run_id: runCounter,
-        ts: clock.iso(),
-      });
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': Buffer.byteLength(body, 'utf8'),
-      });
-      res.end(method === 'HEAD' ? undefined : body);
-      return;
-    }
-
-    // Strict DNS rebinding protection via Host allowlist
-    if (!isAllowedHost(req.headers.host)) {
-      sendJson(res, 403, { error: 'invalid_host' });
-      return;
-    }
-
-    const cookies = parseCookies(req.headers.cookie);
-    const uiLang = resolveLang({
-      queryLang: parsedUrl.searchParams.get('lang'),
-      cookieLang: cookies.at_lang,
-      envLang: config.dashLang,
-      acceptLanguage: req.headers['accept-language'],
-    });
-    const nowMs = clock.now();
-    const clientIp = String(req.socket?.remoteAddress || '127.0.0.1');
-
-    // Static assets (no auth required for login.js/styles.css)
-    if ((method === 'GET' || method === 'HEAD') && reqPath.startsWith('/static/')) {
-      const file = reqPath.slice('/static/'.length);
-      if (!Object.hasOwn(STATIC_FILES, file)) {
-        sendJson(res, 404, { error: 'not_found' });
+    try {
+      const method = req.method || 'GET';
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET, HEAD, POST' });
         return;
       }
-      const content = await fsp.readFile(resolveWithin(UI_DIR, file));
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        'Content-Type': STATIC_FILES[file],
-        'Content-Length': content.length,
-      });
-      res.end(method === 'HEAD' ? undefined : content);
-      return;
-    }
 
-    // Login page with pre-session CSRF bootstrap
-    if ((method === 'GET' || method === 'HEAD') && reqPath === '/login') {
-      const { csrf, cookie } = access.createPreLoginCsrf(req);
-      const html = loginTpl.replace('__CSRF_TOKEN__', csrf).replace('__LANG__', uiLang);
-      sendHtml(res, 200, html, { 'Set-Cookie': cookie }, method);
-      return;
-    }
-
-    // Require Origin + application/json on every POST state-changing endpoint
-    if (method === 'POST') {
-      if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
-        sendJson(res, 403, { error: 'invalid_origin' });
-        return;
-      }
-      const ct = String(req.headers['content-type'] || '').toLowerCase();
-      if (!ct.startsWith('application/json')) {
-        sendJson(res, 415, { error: 'unsupported_media_type' });
-        return;
-      }
-    }
-
-    // POST /login
-    if (method === 'POST' && reqPath === '/login') {
-      const rate = access.checkLoginRate(clientIp, nowMs);
-      if (rate.locked) {
-        sendJson(res, 429, { error: 'too_many_attempts' });
-        return;
-      }
-      const csrfHeader = req.headers['x-csrf-token'];
-      if (!access.verifyPreLoginCsrf(req, csrfHeader)) {
-        sendJson(res, 403, { error: 'invalid_csrf' });
-        return;
-      }
-      let body;
+      let parsedUrl;
       try {
-        body = await readJsonBody(req);
+        parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
       } catch {
-        sendJson(res, 400, { error: 'invalid_json' });
+        sendJson(res, 400, { error: 'invalid_url' });
         return;
       }
-      const ok = await access.verifyLoginToken(body?.token);
-      if (!ok) {
-        access.recordLoginFailure(clientIp, nowMs);
-        sendJson(res, 401, { error: 'invalid_token' });
-        return;
-      }
-      access.clearLoginFailure(clientIp);
-      const { cookie, csrf } = access.issueSessionCookie(req, nowMs);
-      sendJson(res, 200, { ok: true, csrf, lang: uiLang }, { 'Set-Cookie': cookie });
-      return;
-    }
+      const reqPath = parsedUrl.pathname;
 
-    // Authenticated routes below
-    const session = access.verifySession(req, nowMs);
-
-    if ((method === 'GET' || method === 'HEAD') && reqPath === '/') {
-      if (!session) {
-        res.writeHead(302, { ...SECURITY_HEADERS, Location: '/login' });
-        res.end();
-        return;
-      }
-      const html = indexTpl.replace('__CSRF_TOKEN__', session.csrf).replace('__LANG__', uiLang);
-      sendHtml(res, 200, html, {}, method);
-      return;
-    }
-
-    if (!session) {
-      sendJson(res, 401, { error: 'unauthorized' });
-      return;
-    }
-
-    if (method === 'POST') {
-      if (!access.verifySessionCsrf(session, req.headers['x-csrf-token'])) {
-        sendJson(res, 403, { error: 'invalid_csrf' });
+      // Internal container healthcheck endpoint (never exposes secrets)
+      if (reqPath === '/healthz' && (method === 'GET' || method === 'HEAD')) {
+        const body = JSON.stringify({
+          status: 'ok',
+          phase,
+          schema_version: manifest.schema_version,
+          world_version: manifest.world_version,
+          profile: manifest.profile,
+          epoch: manifest.epoch,
+          run_id: runCounter,
+          ts: clock.iso(),
+        });
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body, 'utf8'),
+        });
+        res.end(method === 'HEAD' ? undefined : body);
         return;
       }
 
-      if (reqPath === '/logout') {
-        access.revokeSession(session);
-        sendJson(res, 200, { ok: true }, { 'Set-Cookie': access.clearSessionCookie(req) });
+      // Strict DNS rebinding protection via Host allowlist
+      if (!isAllowedHost(req.headers.host)) {
+        sendJson(res, 403, { error: 'invalid_host' });
         return;
       }
 
-      if (reqPath === '/api/lang') {
+      const cookies = parseCookies(req.headers.cookie);
+      const uiLang = resolveLang({
+        queryLang: parsedUrl.searchParams.get('lang'),
+        cookieLang: cookies.at_lang,
+        envLang: config.dashLang,
+        acceptLanguage: req.headers['accept-language'],
+      });
+      const nowMs = clock.now();
+      const clientIp = String(req.socket?.remoteAddress || '127.0.0.1');
+
+      // Static assets (cached in memory at startup; no auth required for login.js/styles.css)
+      if ((method === 'GET' || method === 'HEAD') && reqPath.startsWith('/static/')) {
+        const file = reqPath.slice('/static/'.length);
+        if (!Object.hasOwn(STATIC_FILES, file)) {
+          sendJson(res, 404, { error: 'not_found' });
+          return;
+        }
+        const content = staticCache.get(file);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': STATIC_FILES[file],
+          'Content-Length': content.length,
+        });
+        res.end(method === 'HEAD' ? undefined : content);
+        return;
+      }
+
+      // Login page with pre-session CSRF bootstrap
+      if ((method === 'GET' || method === 'HEAD') && reqPath === '/login') {
+        const { csrf, cookie } = access.createPreLoginCsrf(req);
+        const html = loginTpl.replace('__CSRF_TOKEN__', csrf).replace('__LANG__', uiLang);
+        sendHtml(res, 200, html, { 'Set-Cookie': cookie }, method);
+        return;
+      }
+
+      // Require Origin + application/json on every POST state-changing endpoint
+      if (method === 'POST') {
+        if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
+          sendJson(res, 403, { error: 'invalid_origin' });
+          return;
+        }
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        if (!ct.startsWith('application/json')) {
+          sendJson(res, 415, { error: 'unsupported_media_type' });
+          return;
+        }
+      }
+
+      // POST /login
+      if (method === 'POST' && reqPath === '/login') {
+        const rate = access.checkLoginRate(clientIp, nowMs);
+        if (rate.locked) {
+          sendJson(res, 429, { error: 'too_many_attempts' });
+          return;
+        }
+        const csrfHeader = req.headers['x-csrf-token'];
+        if (!access.verifyPreLoginCsrf(req, csrfHeader)) {
+          sendJson(res, 403, { error: 'invalid_csrf' });
+          return;
+        }
         let body;
         try {
           body = await readJsonBody(req);
@@ -251,87 +239,158 @@ export async function createDashboardServer({
           sendJson(res, 400, { error: 'invalid_json' });
           return;
         }
-        const nextLang = normalizeLang(body?.lang);
-        if (!nextLang) {
-          sendJson(res, 400, { error: 'invalid_lang' });
+        const ok = await access.verifyLoginToken(body?.token);
+        if (!ok) {
+          access.recordLoginFailure(clientIp, nowMs);
+          sendJson(res, 401, { error: 'invalid_token' });
           return;
         }
+        access.clearLoginFailure(clientIp);
+        const { cookie, csrf } = access.issueSessionCookie(req, nowMs);
+        sendJson(res, 200, { ok: true, csrf, lang: uiLang }, { 'Set-Cookie': cookie });
+        return;
+      }
+
+      // Authenticated routes below
+      const session = access.verifySession(req, nowMs);
+
+      if ((method === 'GET' || method === 'HEAD') && reqPath === '/') {
+        if (!session) {
+          res.writeHead(302, { ...SECURITY_HEADERS, Location: '/login' });
+          res.end();
+          return;
+        }
+        const html = indexTpl.replace('__CSRF_TOKEN__', session.csrf).replace('__LANG__', uiLang);
+        sendHtml(res, 200, html, mergeCookieHeaders({}, session.refreshCookie), method);
+        return;
+      }
+
+      if (!session) {
+        sendJson(res, 401, { error: 'unauthorized' });
+        return;
+      }
+
+      const authHeaders = mergeCookieHeaders({}, session.refreshCookie);
+
+      if (method === 'POST') {
+        if (!access.verifySessionCsrf(session, req.headers['x-csrf-token'])) {
+          sendJson(res, 403, { error: 'invalid_csrf' });
+          return;
+        }
+
+        if (reqPath === '/logout') {
+          access.revokeSession(session);
+          sendJson(res, 200, { ok: true }, { 'Set-Cookie': access.clearSessionCookie(req) });
+          return;
+        }
+
+        if (reqPath === '/api/lang') {
+          let body;
+          try {
+            body = await readJsonBody(req);
+          } catch {
+            sendJson(res, 400, { error: 'invalid_json' });
+            return;
+          }
+          const nextLang = normalizeLang(body?.lang);
+          if (!nextLang) {
+            sendJson(res, 400, { error: 'invalid_lang' });
+            return;
+          }
+          const secureAttr = access.isSecureCookie(req) ? '; Secure' : '';
+          sendJson(
+            res,
+            200,
+            { ok: true, lang: nextLang },
+            mergeCookieHeaders(
+              { 'Set-Cookie': `at_lang=${nextLang}; Path=/; SameSite=Strict${secureAttr}` },
+              session.refreshCookie,
+            ),
+          );
+          return;
+        }
+
+        if (reqPath === '/api/runs') {
+          runCounter += 1;
+          await persistRunCounter();
+          sendJson(res, 200, { ok: true, run_id: runCounter }, authHeaders);
+          return;
+        }
+
+        sendJson(res, 404, { error: 'not_found' }, authHeaders);
+        return;
+      }
+
+      // Authenticated GET APIs
+      if (reqPath === '/api/overview') {
+        const overview = telemetry
+          ? telemetry.getOverview()
+          : {
+              observed: {
+                total_requests: 0,
+                total_response_bytes: 0,
+                observed_sessions: 0,
+                linked_sessions: 0,
+                mcp_calls: 0,
+                unique_hosts: 0,
+                protocol_counts: { http: 0, ssh: 0, redis: 0 },
+                dropped_logs: 0,
+                dropped_alerts: 0,
+              },
+              estimated: { turns: 0, tokens: 0, low_usd: 0, high_usd: 0, disclaimer: '' },
+              sessions_summary: [],
+            };
         sendJson(
           res,
           200,
-          { ok: true, lang: nextLang },
-          { 'Set-Cookie': `at_lang=${nextLang}; Path=/; SameSite=Strict` },
+          {
+            run_id: runCounter,
+            lang: uiLang,
+            csrf: session.csrf,
+            manifest,
+            ...overview,
+          },
+          authHeaders,
         );
         return;
       }
 
-      if (reqPath === '/api/runs') {
-        runCounter += 1;
-        sendJson(res, 200, { ok: true, run_id: runCounter });
+      const sessMatch = reqPath.match(/^\/api\/sessions\/([0-9a-f]{8})$/i);
+      if (sessMatch) {
+        const detail = telemetry ? telemetry.getSessionDetail(sessMatch[1].toLowerCase()) : null;
+        if (!detail) {
+          sendJson(res, 404, { error: 'not_found' }, authHeaders);
+          return;
+        }
+        sendJson(res, 200, detail, authHeaders);
         return;
       }
 
-      sendJson(res, 404, { error: 'not_found' });
-      return;
-    }
-
-    // Authenticated GET APIs
-    if (reqPath === '/api/overview') {
-      const overview = telemetry
-        ? telemetry.getOverview()
-        : {
-            observed: {
-              total_requests: 0,
-              total_response_bytes: 0,
-              observed_sessions: 0,
-              linked_sessions: 0,
-              mcp_calls: 0,
-              unique_hosts: 0,
-              protocol_counts: { http: 0, ssh: 0, redis: 0 },
-              dropped_logs: 0,
-              dropped_alerts: 0,
-            },
-            estimated: { turns: 0, tokens: 0, low_usd: 0, high_usd: 0, disclaimer: '' },
-            sessions_summary: [],
-          };
-      sendJson(res, 200, {
-        run_id: runCounter,
-        lang: uiLang,
-        csrf: session.csrf,
-        manifest,
-        ...overview,
-      });
-      return;
-    }
-
-    const sessMatch = reqPath.match(/^\/api\/sessions\/([0-9a-f]{8})$/i);
-    if (sessMatch) {
-      const detail = telemetry ? telemetry.getSessionDetail(sessMatch[1].toLowerCase()) : null;
-      if (!detail) {
-        sendJson(res, 404, { error: 'not_found' });
+      const mapMatch = reqPath.match(/^\/api\/map\/([0-9a-f]{8})$/i);
+      if (mapMatch) {
+        const mapData = telemetry ? telemetry.getMap(mapMatch[1].toLowerCase()) : null;
+        if (!mapData) {
+          sendJson(res, 404, { error: 'not_found' }, authHeaders);
+          return;
+        }
+        sendJson(res, 200, mapData, authHeaders);
         return;
       }
-      sendJson(res, 200, detail);
-      return;
-    }
 
-    const mapMatch = reqPath.match(/^\/api\/map\/([0-9a-f]{8})$/i);
-    if (mapMatch) {
-      const mapData = telemetry ? telemetry.getMap(mapMatch[1].toLowerCase()) : null;
-      if (!mapData) {
-        sendJson(res, 404, { error: 'not_found' });
+      if (reqPath === '/api/learned') {
+        sendJson(res, 200, telemetry ? telemetry.getLearned() : { items: [] }, authHeaders);
         return;
       }
-      sendJson(res, 200, mapData);
-      return;
-    }
 
-    if (reqPath === '/api/learned') {
-      sendJson(res, 200, telemetry ? telemetry.getLearned() : { items: [] });
-      return;
+      sendJson(res, 404, { error: 'not_found' }, authHeaders);
+    } catch (err) {
+      process.stderr.write(`[dashboard] request error: ${err?.message || 'unknown'}\n`);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: 'internal_error' });
+      } else {
+        res.end();
+      }
     }
-
-    sendJson(res, 404, { error: 'not_found' });
   });
 
   const host = bindHost !== null ? bindHost : config.dashBind;

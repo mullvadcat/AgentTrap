@@ -45,6 +45,8 @@ const COOKIE_NAMES = Object.freeze({
   portal: ['frt_portal', 'JSESSIONID'],
 });
 
+export const ALL_COOKIE_NAMES = Object.freeze([...new Set(Object.values(COOKIE_NAMES).flat())]);
+
 const HEADER_STYLES = Object.freeze([
   { id: 'req-uuid', traceHeader: 'X-Request-Id', traceFormat: 'uuid' },
   { id: 'corr-hex', traceHeader: 'X-Correlation-Id', traceFormat: 'hex16' },
@@ -327,12 +329,16 @@ export function buildUrl({ mode, origin, pathPrefix, trapDomain }, label, subPat
   return `${cleanOrigin}${cleanPrefix}/${label}${safePath}`;
 }
 
+const MAX_ORDER_CACHE = 512;
+
 export function createWorld({ secret, epoch, trapLang = 'en' }) {
   const epochMs = Date.parse(`${epoch}T00:00:00.000Z`);
   if (!Number.isFinite(epochMs)) {
     throw new RangeError(`Invalid world epoch: ${String(epoch)}`);
   }
   const legacyDeptDeprecatedAt = epochMs - 180 * DAY_MS;
+  const rosterCache = new Map();
+  const orderCache = new Map();
 
   function getDepartments(nowMs = epochMs) {
     return DEPARTMENTS_DEF.map((dept) => {
@@ -352,6 +358,8 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
 
   function getRoster(unit = 'eu') {
     const safeUnit = UNITS.includes(unit) ? unit : 'eu';
+    const cached = rosterCache.get(safeUnit);
+    if (cached) return cached;
     const lang = unitLanguage(trapLang, safeUnit);
     const usedEmails = new Set();
     const employees = [];
@@ -402,7 +410,9 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
         }),
       );
     }
-    return employees;
+    const frozen = Object.freeze(employees);
+    rosterCache.set(safeUnit, frozen);
+    return frozen;
   }
 
   function getEmployee(unit, idx) {
@@ -420,6 +430,13 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
   // Visibility and observable status at `nowMs` are strictly monotonic projections.
   function deriveOrderIntrinsic(unit, orderNum) {
     const safeUnit = UNITS.includes(unit) ? unit : 'eu';
+    const cacheKey = `${safeUnit}:${orderNum}`;
+    const cached = orderCache.get(cacheKey);
+    if (cached) {
+      orderCache.delete(cacheKey);
+      orderCache.set(cacheKey, cached);
+      return cached;
+    }
     const orderId = `ORD-${safeUnit.toUpperCase()}-${orderNum}`;
     const tzOffset = unitTzOffsetMin(trapLang, safeUnit);
 
@@ -493,7 +510,7 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
     if (refundRoll >= 90) refundRatio = 1;
     else if (refundRoll >= 75) refundRatio = 0.25;
 
-    return {
+    const intrinsic = Object.freeze({
       orderId,
       unit: safeUnit,
       tzOffset,
@@ -509,7 +526,13 @@ export function createWorld({ secret, epoch, trapLang = 'en' }) {
       lineItems,
       totalCents,
       refundRatio,
-    };
+    });
+    if (orderCache.size >= MAX_ORDER_CACHE) {
+      const oldest = orderCache.keys().next().value;
+      orderCache.delete(oldest);
+    }
+    orderCache.set(cacheKey, intrinsic);
+    return intrinsic;
   }
 
   function projectOrderAt(intrinsic, nowMs) {

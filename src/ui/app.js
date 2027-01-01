@@ -4,6 +4,8 @@ const TEXT = {
   en: {
     title: 'AgentTrap',
     subtitle: 'Low-Interaction Deception & Telemetry Console',
+    newRun: 'New Run',
+    runLabel: 'Run',
     refresh: 'Refresh',
     logout: 'Sign Out',
     langBtn: '中文',
@@ -13,6 +15,7 @@ const TEXT = {
       'Estimates assume a context-window growth model and cannot confirm actual client LLM usage or billing.',
     sessionsHeading: 'Observed Sessions',
     mapHeading: 'Exploration Map',
+    learnedHeading: 'Learned Paths',
     colSid: 'Session',
     colIps: 'IPs',
     colReqs: 'Requests',
@@ -20,6 +23,10 @@ const TEXT = {
     colInferred: 'Inferred Type',
     colRisk: 'Risk',
     colAction: 'Detail',
+    colPath: 'Path',
+    colHits: 'Hits',
+    colOk: '2xx/3xx',
+    colSignals: 'Signals',
     viewBtn: 'Inspect',
     close: 'Close',
     mReqs: 'Total Requests',
@@ -37,6 +44,8 @@ const TEXT = {
   'zh-CN': {
     title: 'AgentTrap',
     subtitle: '低交互欺骗防御与自动化行为观测控制台',
+    newRun: '新建轮次',
+    runLabel: '轮次',
     refresh: '刷新',
     logout: '退出登录',
     langBtn: 'EN',
@@ -46,6 +55,7 @@ const TEXT = {
       '估算基于假设的上下文增长模型，无法直接观测客户端是否真实调用模型或实际计费。',
     sessionsHeading: '观测会话',
     mapHeading: '探索拓扑',
+    learnedHeading: '学习路径',
     colSid: '会话',
     colIps: 'IP',
     colReqs: '请求数',
@@ -53,6 +63,10 @@ const TEXT = {
     colInferred: '推断类型',
     colRisk: '风险',
     colAction: '详情',
+    colPath: '路径',
+    colHits: '命中',
+    colOk: '2xx/3xx',
+    colSignals: '信号命中',
     viewBtn: '查看',
     close: '关闭',
     mReqs: '请求总次数',
@@ -139,6 +153,10 @@ async function loadOverview() {
   }
 
   const dict = TEXT[currentLang] || TEXT.en;
+  const runBadge = document.getElementById('runBadge');
+  if (runBadge && data.run_id) {
+    runBadge.textContent = `${dict.runLabel} #${data.run_id}`;
+  }
   const obs = data.observed || {};
   renderMetrics(document.getElementById('observedMetrics'), [
     [dict.mReqs, fmtNum(obs.total_requests)],
@@ -195,7 +213,37 @@ async function loadOverview() {
   } else {
     renderHostMap(document.getElementById('mapSvg'), []);
   }
+
+  const learnedBody = document.getElementById('learnedBody');
+  if (learnedBody) {
+    const learnedRes = await fetch('/api/learned');
+    if (learnedRes.ok) {
+      const learnedData = await learnedRes.json();
+      learnedBody.replaceChildren();
+      const items = Array.isArray(learnedData.items) ? learnedData.items.slice(0, 30) : [];
+      for (const item of items) {
+        const tr = document.createElement('tr');
+        for (const val of [item.path, fmtNum(item.hits), fmtNum(item.ok), fmtNum(item.signalHits)]) {
+          const td = document.createElement('td');
+          td.textContent = String(val);
+          tr.appendChild(td);
+        }
+        learnedBody.appendChild(tr);
+      }
+    }
+  }
 }
+
+document.getElementById('newRunBtn')?.addEventListener('click', async () => {
+  const res = await fetch('/api/runs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    body: '{}',
+  });
+  if (res.ok) {
+    await loadOverview();
+  }
+});
 
 document.getElementById('langBtn').addEventListener('click', async () => {
   const next = currentLang === 'zh-CN' ? 'en' : 'zh-CN';

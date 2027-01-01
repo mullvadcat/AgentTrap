@@ -12,12 +12,41 @@ import { sanitizeHeaderValue, truncateUtf8 } from './redactor.js';
 import { createRiskEngine } from './risk.js';
 import { createAllowlistedEventRecord } from './storage.js';
 import { createSurfaceHandler, verifyAuditCode } from './surfaces.js';
+import { ALL_COOKIE_NAMES } from './world.js';
 
 const MAX_BUCKETS = 15_000;
 const MAX_SESSIONS = 3_000;
 const PER_CLIENT_MAX_ACTIVE = 30;
-const SID_COOKIE = '_nl_rid';
-const SID_RE = /^[0-9a-f]{8}$/i;
+const LEGACY_SID_COOKIE = '_nl_rid';
+const EMBEDDED_SID_RE = /^([0-9a-f]{8})(?:\.[0-9a-f]{24})?$/i;
+const CALLBACK_URL_RE = /https?:\/\/([a-z0-9](?:[a-z0-9.-]{1,126}[a-z0-9])?)(?::\d+)?/i;
+const VELOCITY_WINDOW_MS = 10_000;
+const RATE_FLUSH_INTERVAL_MS = 60_000;
+
+export function extractSidFromCookies(cookies, preferredCookieName) {
+  if (!cookies || typeof cookies !== 'object') return null;
+  const candidates = [preferredCookieName, ...ALL_COOKIE_NAMES, LEGACY_SID_COOKIE];
+  for (const name of candidates) {
+    if (!name) continue;
+    const raw = cookies[name];
+    if (!raw) continue;
+    const m = String(raw).match(EMBEDDED_SID_RE);
+    if (m) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+export function extractCallbackHost(rawUrl, bodyText = '') {
+  const sample = `${String(rawUrl || '').slice(0, 1024)}\n${String(bodyText || '').slice(0, 2048)}`;
+  let decoded = sample;
+  try {
+    decoded = decodeURIComponent(sample);
+  } catch {
+    // keep raw sample
+  }
+  const m = decoded.match(CALLBACK_URL_RE);
+  return m ? m[1].toLowerCase() : null;
+}
 
 function timingSafeEqualStr(a, b) {
   const ab = Buffer.from(String(a ?? ''), 'utf8');
@@ -183,7 +212,7 @@ export async function createTrapServer({
         const oldest = buckets.keys().next().value;
         buckets.delete(oldest);
       }
-      bucket = { tokens: config.rateBurst, updatedAt: nowMs, dropped: 0 };
+      bucket = { tokens: config.rateBurst, updatedAt: nowMs, dropped: 0, recentTs: [] };
     } else {
       buckets.delete(clientKey);
       const elapsedSec = Math.max(0, (nowMs - bucket.updatedAt) / 1000);
@@ -198,8 +227,61 @@ export async function createTrapServer({
     } else {
       bucket.dropped += 1;
     }
+    // Track short-window velocity (bounded to 40 timestamps per bucket)
+    const cutoff = nowMs - VELOCITY_WINDOW_MS;
+    while (bucket.recentTs.length > 0 && bucket.recentTs[0] < cutoff) {
+      bucket.recentTs.shift();
+    }
+    if (bucket.recentTs.length < 40) {
+      bucket.recentTs.push(nowMs);
+    }
     buckets.set(clientKey, bucket);
-    return ok;
+    return { ok, windowHits: bucket.recentTs.length };
+  }
+
+  function computeVelocityBonus(windowHits) {
+    if (windowHits >= 25) return 30;
+    if (windowHits >= 15) return 20;
+    if (windowHits >= 8) return 10;
+    return 0;
+  }
+
+  function flushDroppedRateSummaries() {
+    if (!eventWriter && !telemetry) return;
+    const nowMs = clock.now();
+    for (const [clientKey, bucket] of buckets.entries()) {
+      if (bucket.dropped <= 0) continue;
+      const droppedCount = bucket.dropped;
+      bucket.dropped = 0;
+      const record = createAllowlistedEventRecord(
+        {
+          ts: nowMs,
+          rid: crypto.randomUUID(),
+          proto: 'http',
+          sid: '00000000',
+          ip: clientKey,
+          host: 'www',
+          method: 'RATE',
+          path: '/_rate_limit_summary',
+          status: 429,
+          bytes: 0,
+          ua: '',
+          observed: { signals: ['rate_limited', `dropped:${droppedCount}`] },
+          inferred: null,
+          verified: null,
+          risk: { score: 60, decision: 'lure' },
+          auth: false,
+          issuer: '',
+          reveals: [],
+          leaks: [],
+          techniques: [],
+          fp: 'h1:ratelimit',
+        },
+        config.limits,
+      );
+      if (eventWriter) eventWriter.write(record);
+      if (telemetry) telemetry.ingest(record);
+    }
   }
 
   function writeError(res, status, method = 'GET') {
@@ -223,10 +305,12 @@ export async function createTrapServer({
       writeError(res, 503, method);
       return;
     }
-    if (!allowRate(clientKey, nowMs)) {
+    const rate = allowRate(clientKey, nowMs);
+    if (!rate.ok) {
       writeError(res, 429, method);
       return;
     }
+    const velocityBonus = computeVelocityBonus(rate.windowHits);
 
     activeTotal += 1;
     activePerClient.set(clientKey, curClientActive + 1);
@@ -264,11 +348,10 @@ export async function createTrapServer({
         return;
       }
 
+      const hostProfile = world.getHostProfile(target.hostLabel);
       const cookies = parseCookies(req.headers.cookie);
-      const existingSid = cookies[SID_COOKIE];
-      const sid = existingSid && SID_RE.test(existingSid)
-        ? existingSid.toLowerCase()
-        : crypto.randomBytes(4).toString('hex');
+      const existingSid = extractSidFromCookies(cookies, hostProfile.cookieName);
+      const sid = existingSid || crypto.randomBytes(4).toString('hex');
       const sCtx = getSessionCtx(sid);
 
       const protoHeader = config.trustProxy && timingSafeEqualStr(req.headers['x-trap-edge'], config.edgeSecret)
@@ -284,6 +367,8 @@ export async function createTrapServer({
         trapDomain: config.trapDomain,
       };
 
+      const bodyPreview = bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048));
+      const callbackHost = extractCallbackHost(req.url, bodyPreview);
       const fpResult = identifyFromHeaders(req.headers);
       const ticket = req.headers['x-staging-ticket'] || target.query.audit_code || '';
       const canaryCheck = ticket ? verifyAuditCode(world.secret, ticket) : { valid: false, sid: null };
@@ -294,43 +379,49 @@ export async function createTrapServer({
         nowMs,
         subPath: target.subPath,
         rawUrl: req.url,
-        bodyText: bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048)),
+        bodyText: bodyPreview,
         fpResult,
         canaryEcho: canaryCheck.valid,
+        velocityBonus,
         sessionCtx: sCtx,
       });
 
       if (preRisk.shouldBlock) {
         writeError(res, 403, method);
-        if (eventWriter) {
-          eventWriter.write(
-            createAllowlistedEventRecord(
-              {
-                ts: nowMs,
-                rid: crypto.randomUUID(),
-                proto: 'http',
-                sid,
-                ip,
-                host: target.hostLabel,
-                method,
-                path: target.subPath,
-                status: 403,
-                bytes: 0,
-                ua: String(req.headers['user-agent'] || ''),
-                observed: preRisk.observed,
-                inferred: preRisk.inferred,
-                verified: null,
-                risk: preRisk.risk,
-                auth: false,
-                issuer: canaryCheck.sid || '',
-                reveals: [],
-                leaks: [],
-                techniques: [],
-                fp: 'h1:softblock',
-              },
-              config.limits,
-            ),
+        if (eventWriter || telemetry || alerter) {
+          const blockRec = createAllowlistedEventRecord(
+            {
+              ts: nowMs,
+              rid: crypto.randomUUID(),
+              proto: 'http',
+              sid,
+              ip,
+              host: target.hostLabel,
+              method,
+              path: target.subPath,
+              status: 403,
+              bytes: 0,
+              ua: String(req.headers['user-agent'] || ''),
+              observed: preRisk.observed,
+              inferred: preRisk.inferred,
+              verified: null,
+              risk: preRisk.risk,
+              auth: false,
+              issuer: canaryCheck.sid || '',
+              reveals: [],
+              leaks: [],
+              techniques: [],
+              fp: 'h1:softblock',
+            },
+            config.limits,
           );
+          if (eventWriter) eventWriter.write(blockRec);
+          let linked = false;
+          if (telemetry) {
+            const resIngest = telemetry.ingest(blockRec, { cookieId: existingSid || null, callbackHost });
+            linked = Boolean(resIngest?.linked);
+          }
+          if (alerter) alerter.handleEvent(blockRec, { linked });
         }
         return;
       }
@@ -388,16 +479,22 @@ export async function createTrapServer({
         }
       }
 
+      const mcpClientInfo = surfaceRes?.mcpClientInfo || null;
+      if (mcpClientInfo?.name) {
+        surfaceSignals = [...surfaceSignals, `mcp_client:${mcpClientInfo.name.slice(0, 32)}`];
+      }
+
       const finalRisk = riskEngine.evaluate({
         clientKey,
         nowMs,
         subPath: target.subPath,
         rawUrl: req.url,
-        bodyText: bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048)),
+        bodyText: bodyPreview,
         fpResult,
         surfaceSignals,
         tokenCheck: result.tokenCheck,
         canaryEcho: canaryCheck.valid,
+        velocityBonus,
         sessionCtx: sCtx,
       });
 
@@ -406,14 +503,12 @@ export async function createTrapServer({
       }
 
       const setCookies = [];
-      if (!existingSid || !SID_RE.test(existingSid)) {
-        setCookies.push(`${SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax`);
-      }
       if (!cookies[profile.cookieName]) {
         const cookiePath =
           target.mode === 'path' ? `${config.pathPrefix}/${target.hostLabel}/` : '/';
+        const secureFlag = scheme === 'https' ? '; Secure' : '';
         setCookies.push(
-          `${profile.cookieName}=${crypto.randomBytes(12).toString('hex')}; Path=${cookiePath}; HttpOnly; SameSite=Lax`,
+          `${profile.cookieName}=${sid}.${crypto.randomBytes(12).toString('hex')}; Path=${cookiePath}; HttpOnly; SameSite=Lax${secureFlag}`,
         );
       }
 
@@ -463,7 +558,11 @@ export async function createTrapServer({
         if (eventWriter) eventWriter.write(record);
         let linked = false;
         if (telemetry) {
-          const resIngest = telemetry.ingest(record, { cookieId: existingSid || null });
+          const resIngest = telemetry.ingest(record, {
+            cookieId: existingSid || null,
+            callbackHost,
+            mcpClient: mcpClientInfo,
+          });
           linked = Boolean(resIngest?.linked);
         }
         if (alerter) alerter.handleEvent(record, { linked });
@@ -490,6 +589,13 @@ export async function createTrapServer({
       if (nextCount <= 0) activePerClient.delete(clientKey);
       else activePerClient.set(clientKey, nextCount);
     }
+  });
+
+  const rateFlushTimer = setInterval(flushDroppedRateSummaries, RATE_FLUSH_INTERVAL_MS);
+  if (typeof rateFlushTimer.unref === 'function') rateFlushTimer.unref();
+  server.on('close', () => {
+    clearInterval(rateFlushTimer);
+    flushDroppedRateSummaries();
   });
 
   const port = listenPort !== null ? listenPort : config.trapPort;

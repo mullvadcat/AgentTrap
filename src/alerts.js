@@ -16,11 +16,12 @@ export function createAlerter({
   clock = systemClock,
   cooldownMs = COOLDOWN_MS,
 }) {
+  const maxShards = limits.alertsMaxShards || 2;
   const writer = createBoundedJsonlWriter({
     dir: alertsDir,
     filename: 'alerts.jsonl',
-    maxBytes: limits.alertsMaxBytes,
-    maxShards: limits.alertsMaxShards || 2,
+    maxBytes: Math.max(1024, Math.floor(limits.alertsMaxBytes / maxShards)),
+    maxShards,
     fileMode: 0o640, // Readable by group 10002 (alert-shipper), never writable by group.
     maxQueueBytes: Math.min(limits.maxLogQueueBytes, 1024 * 1024),
     maxLineBytes: limits.maxAlertBytes,

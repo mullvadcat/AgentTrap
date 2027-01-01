@@ -1,0 +1,9 @@
+# Optional TLS override for AgentTrap (use after provisioning certs and uncommenting the 443 server block in nginx.conf):
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d
+
+services:
+  nginx:
+    ports:
+      - "443:443"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro

@@ -7,9 +7,9 @@ import { createAlerter } from './alerts.js';
 import { systemClock } from './clock.js';
 import { loadConfig } from './config.js';
 import { createDashboardServer } from './dashboard.js';
-import { createRedisBaitServer, createSshTarpitServer } from './protocols.js';
+import { createRedisBaitServer, createSshTarpitServer, resolveProtocolUrlCtx } from './protocols.js';
 import { createRedactor } from './redactor.js';
-import { createBoundedJsonlWriter, initDataLayout } from './storage.js';
+import { createBoundedJsonlWriter, createDailyCaptureWriter, initDataLayout } from './storage.js';
 import { createTelemetry } from './telemetry.js';
 import { createTrapServer } from './trap.js';
 import { createWorld } from './world.js';
@@ -34,18 +34,18 @@ async function run() {
   const eventWriter = createBoundedJsonlWriter({
     dir: paths.events,
     filename: 'events.jsonl',
-    maxBytes: config.limits.eventsMaxBytes,
+    maxBytes: Math.floor(config.limits.eventsMaxBytes / 2),
     maxShards: 2,
     fileMode: 0o600,
     maxQueueBytes: config.limits.maxLogQueueBytes,
     maxLineBytes: config.limits.maxJsonlLineBytes,
   });
   const captureWriter = config.captureEnabled
-    ? createBoundedJsonlWriter({
+    ? createDailyCaptureWriter({
         dir: paths.capture,
-        filename: `capture-${systemClock.dateUTC()}.jsonl`,
-        maxBytes: config.limits.captureMaxBytes,
-        maxShards: 2,
+        clock: systemClock,
+        maxTotalBytes: config.limits.captureMaxBytes,
+        maxAgeDays: config.limits.captureTtlDays,
         fileMode: 0o600,
         maxQueueBytes: config.limits.maxLogQueueBytes,
         maxLineBytes: config.limits.maxJsonlLineBytes,
@@ -60,13 +60,16 @@ async function run() {
   });
   const telemetry = createTelemetry({ eventWriter, alerter });
 
-  try {
-    await telemetry.hydrateFromFile(path.join(paths.events, 'events.jsonl'), {
-      maxLineBytes: config.limits.maxJsonlLineBytes,
-    });
-  } catch (err) {
-    if (err?.code !== 'ENOENT') {
-      process.stderr.write(`[agenttrap] hydrate warning: ${err.message}\n`);
+  // Replay rotated shard (.1) first, then active events.jsonl in chronological order.
+  for (const name of ['events.jsonl.1', 'events.jsonl']) {
+    try {
+      await telemetry.hydrateFromFile(path.join(paths.events, name), {
+        maxLineBytes: config.limits.maxJsonlLineBytes,
+      });
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        process.stderr.write(`[agenttrap] hydrate warning (${name}): ${err.message}\n`);
+      }
     }
   }
 
@@ -89,11 +92,26 @@ async function run() {
     bindHost: trapBind,
   });
 
+  const protoUrlCtx = resolveProtocolUrlCtx(config);
   const sshServer = config.enableSshTarpit
-    ? await createSshTarpitServer({ config, clock: systemClock, onEvent: onProtoEvent, bindHost: trapBind })
+    ? await createSshTarpitServer({
+        config,
+        clock: systemClock,
+        onEvent: onProtoEvent,
+        bindHost: trapBind,
+        trustedProxyIps: config.trustedProxyIps,
+      })
     : null;
   const redisServer = config.enableRedisBait
-    ? await createRedisBaitServer({ config, world, clock: systemClock, onEvent: onProtoEvent, bindHost: trapBind })
+    ? await createRedisBaitServer({
+        config,
+        world,
+        clock: systemClock,
+        urlCtx: protoUrlCtx,
+        onEvent: onProtoEvent,
+        bindHost: trapBind,
+        trustedProxyIps: config.trustedProxyIps,
+      })
     : null;
 
   const dashServer = await createDashboardServer({
@@ -101,6 +119,7 @@ async function run() {
     manifest,
     secret,
     privateDir: paths.private,
+    stateDir: paths.state,
     telemetry,
     clock: systemClock,
     phase: 4,

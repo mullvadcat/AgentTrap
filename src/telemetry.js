@@ -143,6 +143,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         techniques: new Set(),
         cookies: new Set(),
         callbacks: new Set(),
+        mcpClient: null,
       };
     } else {
       sessions.delete(sid);
@@ -204,7 +205,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     learnedPaths.set(key, entry);
   }
 
-  function ingest(record, { cookieId = null, callbackHost = null } = {}) {
+  function ingest(record, { cookieId = null, callbackHost = null, mcpClient = null } = {}) {
     if (!record || typeof record !== 'object') return { linked: false };
     const ts = Number.isFinite(record.ts) ? Math.trunc(record.ts) : Date.now();
     const sid = record.sid && record.sid !== '' ? String(record.sid) : GUEST_SID;
@@ -239,6 +240,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
 
     if (record.inferred && typeof record.inferred === 'object') {
       s.lastInferred = record.inferred;
+    }
+    if (mcpClient && typeof mcpClient === 'object' && mcpClient.name) {
+      s.mcpClient = { name: String(mcpClient.name).slice(0, 64), version: String(mcpClient.version || '').slice(0, 32) };
     }
     if (Number.isFinite(record.risk?.score) && record.risk.score > s.maxRisk) {
       s.maxRisk = record.risk.score;
@@ -357,9 +361,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
 
   function getOverview() {
     const clusters = getLinkedClusters();
+    const clusteredSids = new Set(clusters.flatMap((c) => c.sessions));
+    let multiIpSoloSessions = 0;
     let totalBaitTurns = 0;
     for (const s of sessions.values()) {
       totalBaitTurns += s.baitFollowTurns;
+      if (!clusteredSids.has(s.sid) && s.ips.size > 1) {
+        multiIpSoloSessions += 1;
+      }
     }
     const writerStats = eventWriter ? eventWriter.getStats() : null;
     const alertStats = alerter ? alerter.getStats() : null;
@@ -369,7 +378,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         total_requests: totalRequests,
         total_response_bytes: totalResponseBytes,
         observed_sessions: sessions.size,
-        linked_sessions: clusters.length,
+        linked_sessions: clusters.length + multiIpSoloSessions,
         mcp_calls: totalMcpCalls,
         unique_hosts: globalHostsCount,
         protocol_counts: { ...protocolCounts },
@@ -410,6 +419,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       },
       inferred: s.lastInferred,
       verified: null,
+      mcp_client: s.mcpClient,
       max_risk: s.maxRisk,
       estimated: estimateTheoreticalCost(s.baitFollowTurns),
     };

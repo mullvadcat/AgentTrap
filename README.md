@@ -2,7 +2,7 @@
 
 # AgentTrap
 
-> **Current Status: Architecture & Design Phase (no deployable release yet; all performance, compatibility, and isolation figures are design targets pending verification)**
+> **Current Status: Phases 0–4 core implementation complete and locally verified (live 24h VPS soak & host-level isolation verification pending)**
 
 **AgentTrap** is a **low-interaction network deception and automated-client behavior research project** designed for lightweight **1 vCPU / 1 GB RAM / 15 GB Disk** VPS environments.
 
