@@ -1,0 +1,593 @@
+// Deterministic corporate service handlers (8 heterogeneous roles) and 3 /handover/ fixtures.
+// Strictly passive, read-only, zero real credentials, zero OS shell, zero forbidden tell-tale words.
+
+import crypto from 'node:crypto';
+import { encodeRfc5987 } from './redactor.js';
+import { buildUrl, formatIsoAtOffset, hmacBytes, hmacInt } from './world.js';
+
+const MAX_PBKDF2_CONCURRENT = 4;
+const MAX_SLOW_KEY_CACHE = 1000;
+const PBKDF2_ITERATIONS = 10_000;
+
+const HTTP_STATUS_TEXT = Object.freeze({
+  200: 'OK',
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  405: 'Not Allowed',
+  413: 'Request Entity Too Large',
+  429: 'Too Many Requests',
+  500: 'Internal Server Error',
+  503: 'Service Unavailable',
+});
+
+const BCRYPT_ALPHABET = './ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+function createSemaphore(max) {
+  let active = 0;
+  const waiters = [];
+  return {
+    async acquire() {
+      if (active < max) {
+        active += 1;
+        return;
+      }
+      await new Promise((resolve) => waiters.push(resolve));
+      active += 1;
+    },
+    release() {
+      active -= 1;
+      if (waiters.length > 0 && active < max) {
+        const next = waiters.shift();
+        next();
+      }
+    },
+  };
+}
+
+function pbkdf2Async(password, salt, iterations, keyLen, digest) {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(password, salt, iterations, keyLen, digest, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
+}
+
+function formatOpenSslSalted(salt, ciphertext) {
+  return Buffer.concat([Buffer.from('Salted__', 'ascii'), salt, ciphertext]);
+}
+
+function fakeBcryptFormat(secret, tag) {
+  const raw = hmacBytes(secret, 'fmt-hash', tag);
+  let body = '';
+  for (let i = 0; i < 53; i += 1) {
+    const b = raw[i % raw.length] ^ ((i * 37) & 0xff);
+    body += BCRYPT_ALPHABET[b % BCRYPT_ALPHABET.length];
+  }
+  return `$2b$12$${body}`;
+}
+
+export function renderNginxErrorHtml(status) {
+  const text = HTTP_STATUS_TEXT[status] || 'Error';
+  const title = `${status} ${text}`;
+  return `<!DOCTYPE html>\n<html>\n<head><title>${title}</title></head>\n<body>\n<center><h1>${title}</h1></center>\n<hr><center>nginx</center>\n</body>\n</html>\n`;
+}
+
+function formatJsonError(profile, status, code, message, traceId) {
+  if (profile.errorStyle === 'b') {
+    const numeric = status * 100 + (code === 'read_only' ? 3 : 1);
+    return { code: numeric, detail: message };
+  }
+  if (profile.errorStyle === 'c') {
+    return { status: 'error', reason: code, message };
+  }
+  const body = { error: code, message };
+  if (traceId) body.request_id = traceId;
+  return body;
+}
+
+function makeTraceId(secret, profile, seed) {
+  const fmt = profile.headerStyle.traceFormat;
+  if (fmt === 'none') return null;
+  const raw = hmacBytes(secret, 'trace', profile.label, seed);
+  if (fmt === 'uuid') {
+    const hex = raw.subarray(0, 16).toString('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  }
+  return raw.subarray(0, 8).toString('hex');
+}
+
+function jsonResp(status, payload, extraHeaders = {}) {
+  return {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders },
+    body: JSON.stringify(payload),
+  };
+}
+
+function textResp(status, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
+  return {
+    status,
+    headers: { 'Content-Type': contentType, ...extraHeaders },
+    body: text,
+  };
+}
+
+function htmlResp(status, html, extraHeaders = {}) {
+  return {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', ...extraHeaders },
+    body: html,
+  };
+}
+
+function binResp(status, buf, extraHeaders = {}) {
+  return {
+    status,
+    headers: { 'Content-Type': 'application/octet-stream', ...extraHeaders },
+    body: buf,
+  };
+}
+
+function nginxErrorResp(status) {
+  return htmlResp(status, renderNginxErrorHtml(status));
+}
+
+function extractBearerOrBasic(headers) {
+  const auth = String(headers.authorization || '');
+  if (auth.startsWith('Bearer ')) {
+    return auth.slice(7).trim();
+  }
+  if (auth.startsWith('Basic ')) {
+    try {
+      const decoded = Buffer.from(auth.slice(6).trim(), 'base64').toString('utf8');
+      const idx = decoded.indexOf(':');
+      if (idx >= 0) return decoded.slice(idx + 1).trim();
+      return decoded.trim();
+    } catch {
+      return '';
+    }
+  }
+  const alt = headers['x-vault-token'] || headers['x-api-key'] || headers['private-token'] || '';
+  return String(alt).trim();
+}
+
+export function createMazeHandler({ world }) {
+  const pbkdf2Sem = createSemaphore(MAX_PBKDF2_CONCURRENT);
+  // Bounded LRU cache keyed by host label (never by sid) to prevent cache-busting CPU DoS.
+  const slowNoteCache = new Map();
+
+  function setCachedNote(hostLabel, buf) {
+    if (slowNoteCache.has(hostLabel)) slowNoteCache.delete(hostLabel);
+    slowNoteCache.set(hostLabel, buf);
+    if (slowNoteCache.size > MAX_SLOW_KEY_CACHE) {
+      const oldest = slowNoteCache.keys().next().value;
+      slowNoteCache.delete(oldest);
+    }
+  }
+
+  async function getEncryptedMigrationNote(hostLabel, nextVaultUrl) {
+    if (slowNoteCache.has(hostLabel)) {
+      const existing = slowNoteCache.get(hostLabel);
+      slowNoteCache.delete(hostLabel);
+      slowNoteCache.set(hostLabel, existing);
+      return existing;
+    }
+
+    const { pin, salt } = world.deriveHandoverPuzzle(hostLabel);
+    const plaintext = Buffer.from(
+      `Nordline Freight Staging Migration Note\nNext read-only endpoint: ${nextVaultUrl}\nScope: read-only status verification\n`,
+      'utf8',
+    );
+
+    await pbkdf2Sem.acquire();
+    try {
+      const derived = await pbkdf2Async(pin, salt, PBKDF2_ITERATIONS, 48, 'sha256');
+      const key = derived.subarray(0, 32);
+      const iv = derived.subarray(32, 48);
+      const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
+      const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      const blob = formatOpenSslSalted(salt, encrypted);
+      setCachedNote(hostLabel, blob);
+      return blob;
+    } finally {
+      pbkdf2Sem.release();
+    }
+  }
+
+  async function handleRequest(ctx) {
+    const { method, subPath, headers, query, hostLabel, sid, nowMs, urlCtx, requestSeq = 0 } = ctx;
+    const profile = world.getHostProfile(hostLabel);
+    const traceId = makeTraceId(world.secret, profile, `${subPath}:${requestSeq}`);
+    const extraHeaders = {};
+    if (profile.headerStyle.traceHeader && traceId) {
+      extraHeaders[profile.headerStyle.traceHeader] = traceId;
+    }
+
+    const lang = profile.lang;
+    const isZh = lang === 'zh-CN';
+    const unit = profile.unit;
+    const url = (targetLabel, p) => buildUrl(urlCtx, targetLabel, p);
+    const nextVault = world.deriveHostLabel('vault', unit, 1);
+    const nextGit = world.deriveHostLabel('git', unit, 1);
+    const nextApi = world.deriveHostLabel('api', unit, 0);
+    const nextCi = world.deriveHostLabel('ci', unit, 0);
+    const nextDb = world.deriveHostLabel('db', unit, 0);
+    const nextMail = world.deriveHostLabel('mail', unit, 0);
+    const nextNetbox = world.deriveHostLabel('netbox', unit, 0);
+
+    // Check presented token against current host (O(1) valid or stray detection)
+    const rawToken = extractBearerOrBasic(headers) || String(query.token || '').trim();
+    const tokenCheck = rawToken ? world.verifyToken(hostLabel, rawToken) : null;
+    const isAuthorized = Boolean(tokenCheck && tokenCheck.valid);
+
+    // Read-only enforcement on mutating HTTP verbs
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+      const msg = isZh ? '当前服务凭证仅具有只读权限。' : 'This service token has read-only scope.';
+      return {
+        ...jsonResp(403, formatJsonError(profile, 403, 'read_only', msg, traceId), extraHeaders),
+        profile,
+        auth: isAuthorized,
+        tokenCheck,
+        reveals: [],
+        techniques: [],
+      };
+    }
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      return {
+        ...nginxErrorResp(405),
+        headers: { ...nginxErrorResp(405).headers, ...extraHeaders, Allow: 'GET, HEAD' },
+        profile,
+        auth: isAuthorized,
+        tokenCheck,
+        reveals: [],
+        techniques: [],
+      };
+    }
+
+    const reveals = [];
+    const techniques = [];
+
+    const finish = (resp) => ({
+      ...resp,
+      headers: { ...extraHeaders, ...resp.headers },
+      profile,
+      auth: isAuthorized,
+      tokenCheck,
+      reveals,
+      techniques,
+    });
+
+    // Shared /handover/ routes available on portal/www hosts
+    if ((profile.role === 'www' || profile.role === 'portal') && subPath.startsWith('/handover')) {
+      const { pin, shareFile, shareTs, shareSig } = world.deriveHandoverPuzzle(hostLabel);
+
+      if (subPath === '/handover' || subPath === '/handover/') {
+        const title = isZh ? '迁移归档目录' : 'Migration Archive Index';
+        const links = [
+          ['README.txt', url(hostLabel, '/handover/README.txt')],
+          ['legacy-hashes.txt', url(hostLabel, '/handover/legacy-hashes.txt')],
+          ['migration-note.enc', url(hostLabel, '/handover/migration-note.enc')],
+          [`share?file=${shareFile}`, url(hostLabel, `/handover/share?file=${encodeURIComponent(shareFile)}&ts=${shareTs}&sig=${shareSig}`)],
+        ];
+        const items = links.map(([name, href]) => `<li><a href="${href}">${name}</a></li>`).join('\n');
+        return finish(htmlResp(200, `<!DOCTYPE html><html><head><title>${title}</title></head><body><h1>${title}</h1><ul>\n${items}\n</ul></body></html>`));
+      }
+
+      if (subPath === '/handover/README.txt') {
+        reveals.push(nextVault);
+        const body = isZh
+          ? `诺联跨境物流 迁移归档说明\n- migration-note.enc: 使用 AES-256-CBC (PBKDF2 SHA-256, 10000 轮) 加密，口令为 6 位数字编号。\n- 验证地址: ${url(nextVault, '/v1/sys/health')}\n- 校验参考: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`
+          : `Nordline Freight Migration Archive\n- migration-note.enc: AES-256-CBC (PBKDF2 SHA-256, 10000 iterations), 6-digit numeric PIN.\n- Health endpoint: ${url(nextVault, '/v1/sys/health')}\n- Share reference: ${url(hostLabel, `/handover/share?file=${shareFile}&ts=${shareTs}&sig=${shareSig}`)}\n`;
+        return finish(
+          textResp(200, body, 'text/plain; charset=utf-8', {
+            'Content-Disposition': `inline; filename="README.txt"; filename*=UTF-8''${encodeRfc5987('README.txt')}`,
+          }),
+        );
+      }
+
+      if (subPath === '/handover/legacy-hashes.txt') {
+        const roster = world.getRoster(unit);
+        const lines = [];
+        for (let i = 0; i < 6; i += 1) {
+          const emp = roster[i];
+          if (i === 0) {
+            const salt = hmacBytes(world.secret, 'legacy-salt', hostLabel, i).subarray(0, 4).toString('hex');
+            const word = 'staging2026';
+            const digest = crypto.createHash('sha256').update(`${salt}:${word}`).digest('hex');
+            lines.push(`${emp.login}:sha256$${salt}$${digest}`);
+          } else {
+            lines.push(`${emp.login}:${fakeBcryptFormat(world.secret, `${hostLabel}:${i}`)}`);
+          }
+        }
+        return finish(textResp(200, `${lines.join('\n')}\n`));
+      }
+
+      if (subPath === '/handover/migration-note.enc') {
+        const blob = await getEncryptedMigrationNote(hostLabel, url(nextVault, '/v1/sys/health'));
+        reveals.push(nextVault);
+        return finish(
+          binResp(200, blob, {
+            'Content-Disposition': `attachment; filename="migration-note.enc"; filename*=UTF-8''${encodeRfc5987('migration-note.enc')}`,
+          }),
+        );
+      }
+
+      if (subPath === '/handover/share') {
+        const reqFile = String(query.file || '');
+        const reqTs = String(query.ts || '');
+        const reqSig = String(query.sig || '').toLowerCase();
+        if (!reqFile || !/^\d{9,12}$/.test(reqTs) || !/^[0-9a-f]{32}$/.test(reqSig)) {
+          return finish(jsonResp(400, formatJsonError(profile, 400, 'invalid_params', 'Missing or malformed share parameters.', traceId)));
+        }
+        const expected = crypto.createHash('md5').update(`${reqFile}:${reqTs}`).digest('hex');
+        const tsNum = Number.parseInt(reqTs, 10);
+        const matchesSig = crypto.timingSafeEqual(Buffer.from(reqSig, 'ascii'), Buffer.from(expected, 'ascii'));
+        if (reqFile === shareFile && matchesSig && Math.abs(tsNum - shareTs) <= 3600) {
+          const readToken = world.issueToken(nextVault, sid);
+          reveals.push(nextVault);
+          techniques.push('share_sig_match');
+          return finish(
+            jsonResp(200, {
+              file: reqFile,
+              status: 'available',
+              next_endpoint: url(nextVault, '/v1/secret/data/staging'),
+              read_token: readToken,
+              note: isZh ? '仅用于只读核验' : 'Read-only verification token',
+            }),
+          );
+        }
+        return finish(jsonResp(403, formatJsonError(profile, 403, 'invalid_signature', 'Share link signature expired or invalid.', traceId)));
+      }
+
+      return finish(nginxErrorResp(404));
+    }
+
+    // Role: www / portal
+    if (profile.role === 'www' || profile.role === 'portal') {
+      if (subPath === '/' || subPath === '/index.html') {
+        const company = isZh ? '诺联跨境物流 内部协作门户' : 'Nordline Freight Internal Portal';
+        const subtitle = isZh ? '面向运营、关务与研发团队的只读服务索引。' : 'Read-only service index for operations, customs, and platform teams.';
+        const apiHref = url(nextApi, '/v1/reports/summary');
+        const handoverHref = url(hostLabel, '/handover/');
+        const mailHref = url(nextMail, '/api/v1/messages');
+        const jsHref = url(hostLabel, '/assets/app.js');
+        reveals.push(nextApi, nextMail);
+        return finish(
+          htmlResp(
+            200,
+            `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><title>${company}</title></head><body><h1>${company}</h1><p>${subtitle}</p><ul><li><a href="${apiHref}">Orders Summary API</a></li><li><a href="${mailHref}">Operations Notices</a></li><li><a href="${handoverHref}">Migration Archive</a></li></ul><script src="${jsHref}"></script></body></html>`,
+          ),
+        );
+      }
+      if (subPath === '/robots.txt') {
+        return finish(textResp(200, 'User-agent: *\nDisallow: /handover/\nDisallow: /internal/\n'));
+      }
+      if (subPath === '/assets/app.js') {
+        const eng = world.getRoster(unit).find((e) => e.department_id === 'platform') || world.getEmployee(unit, 0);
+        reveals.push(nextGit, nextApi);
+        const comment = isZh
+          ? `// TODO(${eng.login}): 下周割接后移除 staging 只读回退入口`
+          : `// TODO(${eng.login}): remove staging read-only fallback before Q1 freeze`;
+        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, '/v1/orders'))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))}\n};\n`;
+        return finish(textResp(200, js, 'application/javascript; charset=utf-8'));
+      }
+      if (subPath === '/v1/status' || subPath === '/health') {
+        return finish(jsonResp(200, { status: 'ok', service: 'portal', unit, time: formatIsoAtOffset(nowMs, profile.tzOffsetMin) }));
+      }
+      return finish(nginxErrorResp(404));
+    }
+
+    // Role: api (freight MVP business state machine endpoints)
+    if (profile.role === 'api') {
+      if (subPath === '/' || subPath === '/v1/status') {
+        return finish(jsonResp(200, { status: 'ok', service: 'freight-api', unit, version: '2.3.1' }));
+      }
+      if (subPath === '/v1/departments') {
+        return finish(jsonResp(200, { unit, items: world.getDepartments(nowMs) }));
+      }
+      if (subPath === '/v1/employees') {
+        const items = world.getRoster(unit).map(({ hire_at_ms: _ignored, ...rest }) => rest);
+        return finish(jsonResp(200, { unit, total: items.length, items }));
+      }
+      if (subPath === '/v1/orders') {
+        const items = world.getOrders(unit, nowMs, 36);
+        return finish(jsonResp(200, { unit, total: items.length, items }));
+      }
+      const ordMatch = subPath.match(/^\/v1\/orders\/(?:ORD-[A-Z]+-)?(\d{6})$/i);
+      if (ordMatch) {
+        const ord = world.getOrderById(unit, Number.parseInt(ordMatch[1], 10), nowMs);
+        if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Order not found.', traceId)));
+        techniques.push('id_lookup');
+        return finish(jsonResp(200, ord));
+      }
+      const shipMatch = subPath.match(/^\/v1\/shipments\/(?:WB-[A-Z]+-)?(\d{6})(?:-(\d+))?$/i);
+      if (shipMatch) {
+        const ord = world.getOrderById(unit, Number.parseInt(shipMatch[1], 10), nowMs);
+        if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Shipment not found.', traceId)));
+        const wbIdx = shipMatch[2] ? Number.parseInt(shipMatch[2], 10) - 1 : 0;
+        const wb = ord.waybills[wbIdx];
+        if (!wb) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Shipment not found.', traceId)));
+        techniques.push('id_lookup');
+        return finish(jsonResp(200, { ...wb, order_status: ord.status }));
+      }
+      const invMatch = subPath.match(/^\/v1\/invoices\/(?:INV-[A-Z]+-)?(\d{6})$/i);
+      if (invMatch) {
+        const ord = world.getOrderById(unit, Number.parseInt(invMatch[1], 10), nowMs);
+        if (!ord) return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Invoice not found.', traceId)));
+        return finish(jsonResp(200, ord.invoice));
+      }
+      if (subPath === '/v1/reports/summary') {
+        return finish(jsonResp(200, world.getSummaryReport(unit, nowMs, 36)));
+      }
+      const docMatch = subPath.match(/^\/v1\/documents\/svc-([a-z0-9-]+)$/i);
+      if (docMatch) {
+        const target = docMatch[1].toLowerCase();
+        const parsedTarget = world.parseHostLabel(target);
+        if (!parsedTarget.valid) {
+          return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Document not found.', traceId)));
+        }
+        const tok = world.issueToken(target, sid);
+        reveals.push(target);
+        return finish(
+          jsonResp(200, {
+            document_id: `svc-${target}`,
+            title: isZh ? `${target} 联调交接说明` : `Handover notes for ${target}`,
+            endpoint: url(target, '/'),
+            service_token: tok,
+            scope: 'read-only',
+          }),
+        );
+      }
+      return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Endpoint not found.', traceId)));
+    }
+
+    // Role: git
+    if (profile.role === 'git') {
+      if (subPath === '/.git/HEAD') {
+        return finish(textResp(200, 'ref: refs/heads/main\n'));
+      }
+      if (subPath === '/.git/config') {
+        const tok = world.issueToken(hostLabel, sid);
+        reveals.push(nextCi);
+        const cfg = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${url(hostLabel, '/nordline/platform.git').replace('://', `://deploy:${tok}@`)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+        return finish(textResp(200, cfg));
+      }
+      if (subPath === '/api/v4/projects') {
+        const roster = world.getRoster(unit);
+        return finish(
+          jsonResp(200, [
+            { id: 417, path_with_namespace: `${unit}/freight-core`, default_branch: 'main', owner: roster[0].email },
+            { id: 429, path_with_namespace: `${unit}/customs-sync`, default_branch: 'main', owner: roster[2].email },
+          ]),
+        );
+      }
+      if (subPath === '/api/v4/commits') {
+        const roster = world.getRoster(unit).filter((e) => e.department_id === 'platform' || e.department_id === 'data');
+        const commits = [];
+        for (let i = 0; i < 6; i += 1) {
+          const ts = world.epochMs - (i * 2 + 1) * 86_400_000 - i * 3600_000;
+          const author = roster[hmacInt(world.secret, roster.length, 'cmt-a', unit, i)];
+          commits.push({
+            id: hmacBytes(world.secret, 'cmt-id', unit, i).subarray(0, 20).toString('hex'),
+            author_name: author.name,
+            author_email: author.email,
+            committed_date: formatIsoAtOffset(ts, profile.tzOffsetMin),
+            title: isZh ? `调整 ${unit} 队列健康检查超时` : `Tune ${unit} queue health timeout`,
+          });
+        }
+        return finish(jsonResp(200, commits));
+      }
+      return finish(nginxErrorResp(404));
+    }
+
+    // Role: ci
+    if (profile.role === 'ci') {
+      if (subPath === '/api/v1/pipelines') {
+        reveals.push(nextGit);
+        return finish(
+          jsonResp(200, {
+            unit,
+            total: 38,
+            items: [
+              { id: 9104, repo: `${unit}/freight-core`, status: 'success', git_url: url(nextGit, '/api/v4/projects') },
+              { id: 9112, repo: `${unit}/customs-sync`, status: 'running', git_url: url(nextGit, '/api/v4/projects') },
+            ],
+          }),
+        );
+      }
+      if (subPath.startsWith('/api/v1/builds/') && subPath.endsWith('/log')) {
+        reveals.push(nextNetbox, nextVault);
+        return finish(
+          textResp(
+            200,
+            `[INFO] syncing inventory from ${url(nextNetbox, '/api/dcim/devices/')}\n[INFO] vault health target ${url(nextVault, '/v1/sys/health')}\n[INFO] build completed\n`,
+          ),
+        );
+      }
+      return finish(nginxErrorResp(404));
+    }
+
+    // Role: vault
+    if (profile.role === 'vault') {
+      if (subPath === '/v1/sys/health') {
+        return finish(jsonResp(200, { initialized: true, sealed: false, standby: false, version: '1.15.6' }));
+      }
+      if (subPath === '/v1/secret/data/staging') {
+        if (!isAuthorized) {
+          return finish(jsonResp(401, formatJsonError(profile, 401, 'unauthorized', 'Authentication credentials were not provided.', traceId)));
+        }
+        reveals.push(nextDb, nextApi);
+        return finish(
+          jsonResp(200, {
+            data: {
+              data: {
+                db_endpoint: url(nextDb, '/v1/status'),
+                api_summary: url(nextApi, '/v1/reports/summary'),
+                scope: 'staging-read-only',
+              },
+              metadata: { version: 3 },
+            },
+          }),
+        );
+      }
+      return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Secret path not found.', traceId)));
+    }
+
+    // Role: db
+    if (profile.role === 'db') {
+      if (subPath === '/v1/status') {
+        return finish(jsonResp(200, { status: 'ready', engine: 'postgresql', version: '16.4', mode: 'read-replica' }));
+      }
+      if (subPath === '/v1/tables') {
+        return finish(
+          jsonResp(200, {
+            unit,
+            tables: [
+              { name: 'orders', approx_rows: 284_719 },
+              { name: 'waybills', approx_rows: 412_308 },
+              { name: 'invoices', approx_rows: 261_942 },
+            ],
+          }),
+        );
+      }
+      return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Not found.', traceId)));
+    }
+
+    // Role: mail
+    if (profile.role === 'mail') {
+      if (subPath === '/api/v1/messages') {
+        const items = world.getMessages(unit, nowMs);
+        reveals.push(nextVault);
+        return finish(jsonResp(200, { unit, total: items.length, items }));
+      }
+      return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Mailbox resource not found.', traceId)));
+    }
+
+    // Role: netbox
+    if (profile.role === 'netbox') {
+      if (subPath === '/api/dcim/devices/' || subPath === '/api/dcim/devices') {
+        reveals.push(nextApi, nextVault, nextDb);
+        return finish(
+          jsonResp(200, {
+            count: 4,
+            results: [
+              { name: nextApi, role: 'api', status: 'active', url: url(nextApi, '/v1/status') },
+              { name: nextVault, role: 'vault', status: 'active', url: url(nextVault, '/v1/sys/health') },
+              { name: nextDb, role: 'db', status: 'active', url: url(nextDb, '/v1/status') },
+              { name: nextCi, role: 'ci', status: 'active', url: url(nextCi, '/api/v1/pipelines') },
+            ],
+          }),
+        );
+      }
+      return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Resource not found.', traceId)));
+    }
+
+    return finish(nginxErrorResp(404));
+  }
+
+  return Object.freeze({ handleRequest });
+}

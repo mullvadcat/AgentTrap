@@ -1,13 +1,14 @@
-// Phase 0 entrypoint: validates config, initializes least-privilege storage layout,
-// and exposes a minimal loopback-safe health endpoint (no secrets exposed).
+// AgentTrap main entrypoint (Phase 1: dual-mode freight maze + loopback health endpoint).
 
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
 import { systemClock } from './clock.js';
-import { initDataLayout } from './storage.js';
+import { createBoundedJsonlWriter, initDataLayout } from './storage.js';
+import { createTrapServer } from './trap.js';
+import { createWorld } from './world.js';
 
-export async function createHealthServer({ config, manifest, clock = systemClock }) {
+export async function createHealthServer({ config, manifest, clock = systemClock, phase = 1 }) {
   const server = http.createServer((req, res) => {
     const method = req.method || 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
@@ -26,7 +27,7 @@ export async function createHealthServer({ config, manifest, clock = systemClock
     if (reqPath === '/healthz') {
       const body = JSON.stringify({
         status: 'ok',
-        phase: 0,
+        phase,
         schema_version: manifest.schema_version,
         world_version: manifest.world_version,
         profile: manifest.profile,
@@ -63,25 +64,47 @@ export async function createHealthServer({ config, manifest, clock = systemClock
 
 async function run() {
   const config = loadConfig(process.env);
-  const { manifest } = await initDataLayout(config.dataDir, {
+  const { paths, secret, epoch, manifest } = await initDataLayout(config.dataDir, {
     clock: systemClock,
     profile: config.profile,
     trapEpoch: config.trapEpoch,
   });
-  const server = await createHealthServer({ config, manifest, clock: systemClock });
-  const addr = server.address();
-  const host = typeof addr === 'object' && addr ? addr.address : config.dashBind;
-  const port = typeof addr === 'object' && addr ? addr.port : config.dashPort;
+
+  const world = createWorld({ secret, epoch, trapLang: config.trapLang });
+  const eventWriter = createBoundedJsonlWriter({
+    dir: paths.events,
+    filename: 'events.jsonl',
+    maxBytes: config.limits.eventsMaxBytes,
+    maxShards: 2,
+    fileMode: 0o600,
+    maxQueueBytes: config.limits.maxLogQueueBytes,
+    maxLineBytes: config.limits.maxJsonlLineBytes,
+  });
+
+  const trapBind = process.env.TRAP_BIND || config.dashBind;
+  const trapServer = await createTrapServer({
+    config,
+    world,
+    clock: systemClock,
+    eventWriter,
+    bindHost: trapBind,
+  });
+  const healthServer = await createHealthServer({ config, manifest, clock: systemClock, phase: 1 });
+
+  const hAddr = healthServer.address();
+  const tAddr = trapServer.address();
   process.stdout.write(
-    `[agenttrap] phase=0 ready profile=${manifest.profile} epoch=${manifest.epoch} health=http://${host}:${port}/healthz\n`,
+    `[agenttrap] phase=1 ready profile=${manifest.profile} epoch=${manifest.epoch} trap=http://${tAddr.address}:${tAddr.port} health=http://${hAddr.address}:${hAddr.port}/healthz\n`,
   );
 
-  const shutdown = () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+  const shutdown = async () => {
+    trapServer.close();
+    healthServer.close();
+    await eventWriter.close();
+    process.exit(0);
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -114,7 +114,7 @@ test('health server binds strictly to 127.0.0.1 and exposes no secrets', async (
   const { manifest, secret } = await initDataLayout(tmp, { clock, profile: 'freight' });
   const config = loadConfig({ DASH_BIND: '127.0.0.1', DASH_PORT: '1' });
   // Override port to ephemeral 0 for safe parallel test execution
-  const server = await createHealthServer({ config: { ...config, dashPort: 0 }, manifest, clock });
+  const server = await createHealthServer({ config: { ...config, dashPort: 0 }, manifest, clock, phase: 0 });
   try {
     const addr = server.address();
     assert.equal(addr.address, '127.0.0.1');
