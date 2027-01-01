@@ -23,7 +23,7 @@ Read the full architecture & specification: 👉 **[English System Design (docs/
 | **Dual-Plane Bilingual Support (Control Plane + Trap Regional Realism)** | ✅ | ✅ | ✅ |
 | **MCP Streamable HTTP (`2025-06-18`) Core Subset** | ✅ | ✅ | ✅ |
 | **Observed/Inferred Telemetry & Risk Engine (Phase 2)** | ✅ | ✅ | ✅ |
-| **Network Isolation, Separate-UID Alerter & SSRF Guard (Phase 0 / 3)** | 🟡 | ⏳ | ⏳ |
+| **Network Isolation, Separate-UID Alerter & SSRF Guard (Phase 0 / 3)** | ✅ | ✅ | ✅ |
 | **1 GB VPS Fit, Streaming Replay & 24h Soak Benchmarks (Phase 4)** | ✅ | ⏳ | ⏳ |
 
 ---
@@ -86,7 +86,7 @@ flowchart LR
 
 ## Known Limitations
 
-- **Phase 0** (security/storage baseline), **Phase 1** (deterministic `freight` maze core), and **Phase 2** (AI surfaces, MCP `2025-06-18` core subset, 30+ fingerprints, decoupled risk engine) are implemented; dashboard UI, isolated alerter, TCP tarpits, and 24h soak benchmarks remain pending.
+- **Phases 0–3** are implemented (security baseline, deterministic `freight` core, AI surfaces & MCP `2025-06-18` subset, lightweight SSH/Redis + PROXY Protocol, streaming telemetry, and isolated UID `10002` At-Least-Once alerter); only **Phase 4** (hardened bilingual dashboard UI, tiered 19-check `audit.js`, load/soak benchmarks) remains.
 - Client/AI classification is heuristic inference, not validated ground-truth identity probability.
 - Actual client LLM usage and billing cannot be directly observed; theoretical token/USD figures are model-assumed ranges only.
 - Bounded alert queues (10 MB) and async log queues may drop records under sustained overload (surfaced via `dropped_alerts` / `dropped` counters).

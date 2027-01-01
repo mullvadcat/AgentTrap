@@ -8,7 +8,7 @@ import http from 'node:http';
 import { systemClock } from './clock.js';
 import { identifyFromHeaders } from './fingerprint.js';
 import { createMazeHandler, renderNginxErrorHtml } from './maze.js';
-import { sanitizeHeaderValue } from './redactor.js';
+import { sanitizeHeaderValue, truncateUtf8 } from './redactor.js';
 import { createRiskEngine } from './risk.js';
 import { createAllowlistedEventRecord } from './storage.js';
 import { createSurfaceHandler, verifyAuditCode } from './surfaces.js';
@@ -136,6 +136,10 @@ export async function createTrapServer({
   world,
   clock = systemClock,
   eventWriter = null,
+  captureWriter = null,
+  redactor = null,
+  telemetry = null,
+  alerter = null,
   disableJitter = false,
   bindHost = '127.0.0.1',
   listenPort = null,
@@ -429,35 +433,53 @@ export async function createTrapServer({
       res.writeHead(result.status, outHeaders);
       res.end(method === 'HEAD' || result.status === 202 ? undefined : payloadBuf);
 
-      if (eventWriter) {
-        eventWriter.write(
-          createAllowlistedEventRecord(
-            {
-              ts: nowMs,
-              rid: crypto.randomUUID(),
-              proto: 'http',
-              sid,
-              ip,
-              host: target.hostLabel,
-              method,
-              path: target.subPath,
-              status: result.status,
-              bytes: payloadBuf.length,
-              ua: String(req.headers['user-agent'] || ''),
-              observed: finalRisk.observed,
-              inferred: finalRisk.inferred,
-              verified: null,
-              risk: finalRisk.risk,
-              auth: result.auth,
-              issuer: result.tokenCheck?.sid || canaryCheck.sid || '',
-              reveals: result.reveals,
-              leaks: result.reveals,
-              techniques: result.techniques,
-              fp: `h1:${profile.headerStyle.id}`,
-            },
-            config.limits,
-          ),
+      if (eventWriter || telemetry || alerter) {
+        const record = createAllowlistedEventRecord(
+          {
+            ts: nowMs,
+            rid: crypto.randomUUID(),
+            proto: 'http',
+            sid,
+            ip,
+            host: target.hostLabel,
+            method,
+            path: target.subPath,
+            status: result.status,
+            bytes: payloadBuf.length,
+            ua: String(req.headers['user-agent'] || ''),
+            observed: finalRisk.observed,
+            inferred: finalRisk.inferred,
+            verified: null,
+            risk: finalRisk.risk,
+            auth: result.auth,
+            issuer: result.tokenCheck?.sid || canaryCheck.sid || '',
+            reveals: result.reveals,
+            leaks: result.reveals,
+            techniques: result.techniques,
+            fp: `h1:${profile.headerStyle.id}`,
+          },
+          config.limits,
         );
+        if (eventWriter) eventWriter.write(record);
+        let linked = false;
+        if (telemetry) {
+          const resIngest = telemetry.ingest(record, { cookieId: existingSid || null });
+          linked = Boolean(resIngest?.linked);
+        }
+        if (alerter) alerter.handleEvent(record, { linked });
+      }
+      if (captureWriter && redactor && config.captureEnabled) {
+        const bodySample = redactor.redactText(bodyBuf.toString('utf8'), { maxBytes: 8_192 });
+        captureWriter.write({
+          schema_version: 1,
+          ts: nowMs,
+          sid,
+          ip,
+          host: target.hostLabel,
+          method,
+          path: truncateUtf8(req.url || '/', config.limits.maxPathLen),
+          body_sample: bodySample,
+        });
       }
     } catch {
       if (!res.headersSent) writeError(res, 500, method);
