@@ -89,7 +89,7 @@ const TEXT = {
     legBlocked: 'Blocked / 403',
     estimatedHeading: 'Model-Assumed Theoretical Estimates',
     estimateDisclaimer:
-      'Estimates assume a context-window growth model and cannot confirm actual client LLM usage or billing.',
+      'Per-IP estimates summed across active source IPs under a context-window growth model; cannot confirm actual client LLM usage or billing.',
     topSourcesHeading: 'Top Source IPs',
     funnelHeading: 'Interaction Funnel',
     enforcementDivider: 'ENFORCEMENT',
@@ -207,7 +207,7 @@ const TEXT = {
     legBlocked: '拦截 / 403',
     estimatedHeading: '模型假设下的理论估算',
     estimateDisclaimer:
-      '估算基于假设的上下文增长模型，无法直接观测客户端是否真实调用模型或实际计费。',
+      '按每个来源 IP 独立套用上下文增长模型后汇总；无法直接观测客户端是否真实调用模型或实际计费。',
     topSourcesHeading: '来源 IP 排行',
     funnelHeading: '交互链路漏斗',
     enforcementDivider: '策略处置 / ENFORCEMENT',
@@ -640,19 +640,22 @@ async function openSource(ip) {
   if (!res.ok) return;
   const det = await res.json();
   const dict = tDict();
-  showForensicDrawer(
-    `IP ${det.ip}`,
-    det,
-    [
-      [dict.colReqs, fmtNum(det.requests)],
-      [dict.colSessionsCount, fmtNum(det.sessions?.length || 0)],
-      [dict.colMcp, fmtNum(det.mcp_calls)],
-      [dict.colMaxRisk, String(det.max_risk ?? 0)],
-      [dict.colBlocked, fmtNum(det.blocked_hits)],
-      ['Bytes', fmtNum(det.bytes)],
-    ],
-    det,
-  );
+  const summaryPairs = [
+    [dict.colReqs, fmtNum(det.requests)],
+    [dict.colSessionsCount, fmtNum(det.sessions?.length || 0)],
+    [dict.colMcp, fmtNum(det.mcp_calls)],
+    [dict.colMaxRisk, String(det.max_risk ?? 0)],
+    [dict.colBlocked, fmtNum(det.blocked_hits)],
+    ['Bytes', fmtNum(det.bytes)],
+  ];
+  if (det.estimated?.turns > 0) {
+    summaryPairs.push(
+      [dict.eTurns, fmtNum(det.estimated.turns)],
+      [dict.eTokens, fmtNum(det.estimated.tokens)],
+      [dict.eCost, `$${Number(det.estimated.low_usd || 0).toFixed(4)} - $${Number(det.estimated.high_usd || 0).toFixed(4)}`],
+    );
+  }
+  showForensicDrawer(`IP ${det.ip}`, det, summaryPairs, det);
 }
 
 async function openSession(sid) {
@@ -1062,11 +1065,13 @@ function renderOverview(data) {
     { label: dict.fBlocked, value: funnel.blocked_hits || 0, ratio: (funnel.blocked_hits || 0) / fBase, tone: 'violet' },
   ]);
 
-  // Model-Assumed Estimates
+  // Model-Assumed Estimates (per-IP summed across active source IPs)
   const estBox = document.getElementById('estimatedMetrics');
   estBox.replaceChildren();
+  const activeIps = Number(est.active_ips) || 0;
+  const turnsLabel = activeIps > 0 ? `${fmtNum(est.turns)} (${fmtNum(activeIps)} IP)` : fmtNum(est.turns);
   for (const [label, value] of [
-    [dict.eTurns, fmtNum(est.turns)],
+    [dict.eTurns, turnsLabel],
     [dict.eTokens, fmtNum(est.tokens)],
     [dict.eCost, `$${Number(est.low_usd || 0).toFixed(4)} - $${Number(est.high_usd || 0).toFixed(4)}`],
   ]) {

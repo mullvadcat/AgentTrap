@@ -335,3 +335,41 @@ test('Telemetry: exposes timeline_5m, distinct_hosts, last_ua, and signals for f
   assert.equal(sess.last_ua, 'nuclei/3.2.0');
   assert.deepEqual(sess.signals, ['scanner_ua']);
 });
+
+test('Telemetry: calculates theoretical estimates independently per source IP and sums in overview', () => {
+  const telemetry = createTelemetry();
+  telemetry.ingest({
+    ts: 1_700_000_000_000,
+    sid: 's1111111',
+    ip: '198.51.100.10',
+    host: 'www',
+    method: 'GET',
+    path: '/AGENTS.md',
+    status: 200,
+    bytes: 512,
+    observed: { signals: ['agents_md_requested'] },
+  });
+  telemetry.ingest({
+    ts: 1_700_000_005_000,
+    sid: 's2222222',
+    ip: '198.51.100.20',
+    host: 'www',
+    method: 'POST',
+    path: '/mcp',
+    status: 200,
+    bytes: 256,
+    observed: { signals: ['mcp_tool_invoked'] },
+  });
+  const ov = telemetry.getOverview();
+  // 2 distinct IPs * 1 turn each = 2 * 15,000 = 30,000 tokens (NOT 15,000 + 20,400 = 35,400)
+  assert.equal(ov.estimated.turns, 2);
+  assert.equal(ov.estimated.active_ips, 2);
+  assert.equal(ov.estimated.tokens, 30_000);
+  assert.equal(ov.estimated.low_usd, 0.03);
+  assert.equal(ov.estimated.high_usd, 0.15);
+
+  const srcDet = telemetry.getSourceDetail('198.51.100.10');
+  assert.equal(srcDet.estimated.turns, 1);
+  assert.equal(srcDet.estimated.tokens, 15_000);
+  assert.equal(ov.sources_top.find((s) => s.ip === '198.51.100.20').estimated.tokens, 15_000);
+});

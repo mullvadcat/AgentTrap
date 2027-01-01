@@ -249,7 +249,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     map.set(clean, prev + 1);
   }
 
-  function touchSource(ip, { ts, sid, proto, host, path, ua, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, inferred, signals, techniques }) {
+  function touchSource(ip, { ts, sid, proto, host, path, ua, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, sawBaitTurn, inferred, signals, techniques }) {
     if (!ip) return;
     const cleanIp = String(ip).slice(0, 64);
     let src = sources.get(cleanIp);
@@ -264,6 +264,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         bytes: 0,
         sids: new Set(),
         mcpCalls: 0,
+        baitFollowTurns: 0,
         maxRisk: 0,
         highRiskHits: 0,
         blockedHits: 0,
@@ -289,6 +290,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     src.protocols[proto] = (src.protocols[proto] || 0) + 1;
     if (sid && src.sids.size < MAX_SOURCE_SIDS) src.sids.add(sid);
     if (sawMcpTool) src.mcpCalls += 1;
+    if (sawBaitTurn) src.baitFollowTurns += 1;
     if (riskScore > src.maxRisk) src.maxRisk = riskScore;
     if (isHighRisk) src.highRiskHits += 1;
     if (isBlocked) src.blockedHits += 1;
@@ -374,11 +376,12 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       signals.includes('canary_echo') ||
       signals.includes('stray_token');
 
+    const sawBaitTurn = sawBaitOrCanary || sawMcpTool || signals.includes('agents_md_requested');
     if (sawMcpTool) {
       totalMcpCalls += 1;
       s.mcpCalls += 1;
     }
-    if (sawBaitOrCanary || sawMcpTool || signals.includes('agents_md_requested')) {
+    if (sawBaitTurn) {
       s.baitFollowTurns += 1;
     }
 
@@ -422,6 +425,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       isHighRisk,
       isBlocked,
       sawMcpTool,
+      sawBaitTurn,
       inferred: record.inferred,
       signals,
       techniques: record.techniques,
@@ -555,11 +559,24 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     const clusters = getLinkedClusters();
     const clusteredSids = new Set(clusters.flatMap((c) => c.sessions));
     let multiIpSoloSessions = 0;
-    let totalBaitTurns = 0;
     for (const s of sessions.values()) {
-      totalBaitTurns += s.baitFollowTurns;
       if (!clusteredSids.has(s.sid) && s.ips.size > 1) {
         multiIpSoloSessions += 1;
+      }
+    }
+    let estTurns = 0;
+    let estTokens = 0;
+    let estLowUsd = 0;
+    let estHighUsd = 0;
+    let estActiveIps = 0;
+    for (const src of sources.values()) {
+      if (src.baitFollowTurns > 0) {
+        const e = estimateTheoreticalCost(src.baitFollowTurns);
+        estTurns += e.turns;
+        estTokens += e.tokens;
+        estLowUsd += e.low_usd;
+        estHighUsd += e.high_usd;
+        estActiveIps += 1;
       }
     }
     const writerStats = eventWriter ? eventWriter.getStats() : null;
@@ -587,6 +604,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
       hosts_count: src.hosts.size,
       protocols: { ...src.protocols },
+      estimated: estimateTheoreticalCost(src.baitFollowTurns),
     }));
 
     const mapTimeline = (map, limit) =>
@@ -646,7 +664,15 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         dropped_logs: writerStats?.dropped || 0,
         dropped_alerts: alertStats?.dropped || 0,
       },
-      estimated: estimateTheoreticalCost(totalBaitTurns),
+      estimated: {
+        turns: estTurns,
+        tokens: estTokens,
+        low_usd: Number(estLowUsd.toFixed(4)),
+        high_usd: Number(estHighUsd.toFixed(4)),
+        active_ips: estActiveIps,
+        model: TOKEN_MODEL,
+        disclaimer: 'Theoretical estimate only; cannot confirm client LLM usage or billing.',
+      },
       sources_top: sourcesTop,
       timeline: timelineArr,
       timeline_5m: timeline5mArr,
@@ -722,6 +748,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       hosts: [...src.hosts.entries()].sort((a, b) => b[1] - a[1]).map(([h, hits]) => ({ host: h, hits })),
       sessions: memberSessions.slice(0, 20),
       recent: recentAll.slice(0, 40),
+      estimated: estimateTheoreticalCost(src.baitFollowTurns),
     };
   }
 

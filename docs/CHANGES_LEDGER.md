@@ -94,3 +94,22 @@
 - `node --test test/banking-profile.test.js test/phase1-world-invariants.test.js test/phase2-fingerprint-risk.test.js test/review-fixes.test.js` 全部 **24/24 通过**（0 失败）。
 - 启用方式：在 `.env` 中设置 `TRAP_PROFILE=banking` 与 `TRAP_LANG=bilingual` 并重启容器即可无缝切换至中英双语跨境银行画像；不设置或设为 `freight` 时保持原跨境物流画像不变。
 
+---
+
+## [2027-01-01] 模型假设理论估算改为按来源 IP 独立统计与汇总
+
+### 一、变更目标
+将总览卡片「模型假设下的理论估算」从「跨所有会话/IP 累加轮次后再套用一次增长曲线」改为「**按每个来源 IP 独立追踪 `baitFollowTurns` 并套用增长曲线后汇总**」，避免把多个独立客户端误算成同一个超长上下文对话，同时在来源 IP 取证抽屉中直接展示单 IP 估算值。
+
+### 二、文件级变更清单
+
+| 文件路径 | 变更类型 | 核心改动说明 |
+| :--- | :--- | :--- |
+| `src/telemetry.js` | 修改 | • `touchSource()` 新增 `baitFollowTurns` 计数，由 `ingest()` 透传 `sawBaitTurn`（触发 `bait_or_canary` / `mcp_tool_invoked` / `agents_md_requested`）<br>• `getOverview()` 改为遍历 `sources.values()` 独立调用 `estimateTheoreticalCost(src.baitFollowTurns)` 后求和（`turns`、`tokens`、`low_usd`、`high_usd` 保留 4 位小数），并新增 `estimated.active_ips`（触发诱捕轮次的独立 IP 数）<br>• `sources_top[*]` 与 `getSourceDetail(ip)` 新增单 IP 独立的 `estimated` 对象 |
+| `src/ui/app.js` | 修改 | • 更新中英文 `estimateDisclaimer` 文案说明按来源 IP 独立估算后汇总<br>• 总览 `estimatedMetrics` 在假设轮次旁标注涉及 IP 数（如 `2 (2 IP)`），不改变 3 列网格布局<br>• `openSource(ip)` 取证抽屉在 `det.estimated?.turns > 0` 时展示该 IP 独立的假设轮次、理论 Token 与理论费用 |
+| `test/review-fixes.test.js` | 修改 | 新增单元测试断言：2 个独立 IP 各触发 1 轮时总览为 `turns: 2`、`active_ips: 2`、`tokens: 30,000`（而非全局曲线 `35,400`），并校验 `getSourceDetail` 与 `sources_top` 单 IP 估算值 |
+
+### 三、API 增量说明
+- `GET /api/overview`：`estimated` 新增 `active_ips` 字段；`sources_top[*]` 新增 `estimated`。
+- `GET /api/sources/:ip`：新增单 IP `estimated` 字段。
+
