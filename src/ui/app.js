@@ -393,7 +393,6 @@ let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute(
 let lastOverview = null;
 let lastLearned = [];
 let pathsFilterMode = 'all';
-let trackingView = 'ips';
 let mapMode = 'global';
 let exploreTarget = { kind: 'ip', value: '' };
 let activeMapSession = null;
@@ -406,7 +405,6 @@ let copyResetTimer = null;
 
 const tableState = {
   sources: { chip: 'all', sortKey: 'requests', sortDir: 'desc' },
-  sessions: { chip: 'all', sortKey: 'last_seen', sortDir: 'desc' },
 };
 
 function tDict() {
@@ -1264,6 +1262,7 @@ function renderSourcesTable() {
     all: allSources.length,
     ai: allSources.filter((s) => resolveClientClassification(s).isAi).length,
     multi_host: allSources.filter((s) => Number(s.visited_hosts ?? s.hosts_count ?? 0) > 1).length,
+    mcp: allSources.filter((s) => (s.mcp_calls || 0) > 0).length,
     high: allSources.filter((s) => (s.max_risk || 0) >= 70).length,
     blocked: allSources.filter((s) => (s.blocked_hits || 0) > 0).length,
   });
@@ -1273,6 +1272,7 @@ function renderSourcesTable() {
       if ((s.max_risk || 0) < minRisk) return false;
       if (st.chip === 'high' && (s.max_risk || 0) < 70) return false;
       if (st.chip === 'multi_host' && Number(s.visited_hosts ?? s.hosts_count ?? 0) <= 1) return false;
+      if (st.chip === 'mcp' && (s.mcp_calls || 0) <= 0) return false;
       if (st.chip === 'blocked' && (s.blocked_hits || 0) <= 0) return false;
       if (st.chip === 'ai' && !resolveClientClassification(s).isAi) return false;
       if (!query) return true;
@@ -1369,6 +1369,7 @@ function renderSourcesTable() {
     tr.appendChild(infTd);
 
     const actTd = document.createElement('td');
+    actTd.className = 'cell-action';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ctrl-btn';
@@ -1380,123 +1381,6 @@ function renderSourcesTable() {
     actTd.appendChild(btn);
     tr.appendChild(actTd);
 
-    tbody.appendChild(tr);
-  }
-}
-
-function renderSessionsTable() {
-  const tbody = document.getElementById('sessionsBody');
-  if (!tbody) return;
-  tbody.replaceChildren();
-  const dict = tDict();
-  const st = tableState.sessions;
-  updateSortHeaders('sessions');
-
-  const query = (document.getElementById('sessionSearch')?.value || '').trim().toLowerCase();
-  const minRisk = Number(document.getElementById('sessionRiskFilter')?.value || 0);
-
-  const allSessions = lastOverview?.sessions_summary || [];
-  updateChipCounts('sessionQuickChips', {
-    all: allSessions.length,
-    ai: allSessions.filter((s) => resolveClientClassification(s).isAi).length,
-    high: allSessions.filter((s) => (s.max_risk || 0) >= 70).length,
-    mcp: allSessions.filter((s) => (s.mcp_calls || 0) > 0).length,
-  });
-
-  const rows = allSessions
-    .filter((s) => {
-      if ((s.max_risk || 0) < minRisk) return false;
-      if (st.chip === 'high' && (s.max_risk || 0) < 70) return false;
-      if (st.chip === 'mcp' && (s.mcp_calls || 0) <= 0) return false;
-      if (st.chip === 'ai' && !resolveClientClassification(s).isAi) return false;
-      if (!query) return true;
-      const ipStr = Array.isArray(s.ips) ? s.ips.join(' ').toLowerCase() : '';
-      const geoStr = `${s.geo?.label || ''} ${s.geo?.label_en || ''} ${s.geo?.org || ''}`.toLowerCase();
-      const clsStr = resolveClientClassification(s).text.toLowerCase();
-      const sigStr = Array.isArray(s.signals) ? s.signals.join(' ').toLowerCase() : '';
-      const uaStr = String(s.last_ua || '').toLowerCase();
-      const pathStr = String(s.last_path || '').toLowerCase();
-      return (
-        s.sid.toLowerCase().includes(query) ||
-        ipStr.includes(query) ||
-        geoStr.includes(query) ||
-        clsStr.includes(query) ||
-        sigStr.includes(query) ||
-        uaStr.includes(query) ||
-        pathStr.includes(query)
-      );
-    })
-    .sort((a, b) => {
-      const av = Number(a[st.sortKey]) || 0;
-      const bv = Number(b[st.sortKey]) || 0;
-      return st.sortDir === 'asc' ? av - bv : bv - av;
-    });
-
-  const countMeta = document.getElementById('sessionsCountMeta');
-  if (countMeta) {
-    const totalSess = lastOverview?.observed?.observed_sessions ?? allSessions.length;
-    countMeta.textContent = currentLang === 'zh-CN'
-      ? `显示 ${fmtNum(rows.length)} / ${fmtNum(allSessions.length)}（共 ${fmtNum(totalSess)} 会话）`
-      : `${fmtNum(rows.length)} / ${fmtNum(allSessions.length)} (${fmtNum(totalSess)} total)`;
-  }
-
-  if (rows.length === 0) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 9;
-    td.className = 'empty-state';
-    td.textContent = dict.noMatchingRows;
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-    return;
-  }
-
-  for (const s of rows) {
-    const tr = document.createElement('tr');
-    tr.className = 'row-clickable';
-    tr.addEventListener('click', () => void openSession(s.sid));
-    const sidTd = document.createElement('td');
-    sidTd.className = 'mono';
-    sidTd.textContent = s.sid;
-    tr.appendChild(sidTd);
-
-    const ipTd = document.createElement('td');
-    ipTd.className = 'mono';
-    ipTd.textContent = Array.isArray(s.ips) ? s.ips.join(', ') : '';
-    tr.appendChild(ipTd);
-
-    const geoTd = document.createElement('td');
-    geoTd.appendChild(makeGeoNode(s.geo));
-    tr.appendChild(geoTd);
-
-    for (const val of [fmtNum(s.requests), fmtNum(s.mcp_calls)]) {
-      const td = document.createElement('td');
-      td.className = 'mono';
-      td.textContent = val;
-      tr.appendChild(td);
-    }
-
-    const infTd = document.createElement('td');
-    infTd.appendChild(makeClassPillGroup(s));
-    tr.appendChild(infTd);
-
-    const rTd = document.createElement('td');
-    rTd.appendChild(makeRiskBadge(s.max_risk ?? 0));
-    tr.appendChild(rTd);
-
-    tr.appendChild(makeTimeCell(s.last_seen));
-
-    const actTd = document.createElement('td');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ctrl-btn';
-    btn.textContent = dict.viewBtn;
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void openSession(s.sid);
-    });
-    actTd.appendChild(btn);
-    tr.appendChild(actTd);
     tbody.appendChild(tr);
   }
 }
@@ -1926,7 +1810,6 @@ function renderOverview(data) {
 
   renderTopPaths();
   renderSourcesTable();
-  renderSessionsTable();
   renderMap();
 }
 
@@ -2003,19 +1886,6 @@ const panels = {
   overview: document.getElementById('panelOverview'),
   sources: document.getElementById('panelSources'),
 };
-
-function setTrackingView(mode) {
-  trackingView = mode === 'sessions' ? 'sessions' : 'ips';
-  const ipView = document.getElementById('subViewIps');
-  const sessView = document.getElementById('subViewSessions');
-  if (ipView) ipView.hidden = trackingView !== 'ips';
-  if (sessView) sessView.hidden = trackingView !== 'sessions';
-  document.getElementById('viewModeIpsBtn')?.classList.toggle('active', trackingView === 'ips');
-  document.getElementById('viewModeSessionsBtn')?.classList.toggle('active', trackingView === 'sessions');
-}
-
-document.getElementById('viewModeIpsBtn')?.addEventListener('click', () => setTrackingView('ips'));
-document.getElementById('viewModeSessionsBtn')?.addEventListener('click', () => setTrackingView('sessions'));
 
 function selectTab(targetTab) {
   const name = targetTab.getAttribute('data-tab');
@@ -2095,7 +1965,6 @@ function wireQuickChips(containerId, tableName, renderFn) {
   });
 }
 wireQuickChips('sourceQuickChips', 'sources', renderSourcesTable);
-wireQuickChips('sessionQuickChips', 'sessions', renderSessionsTable);
 
 // Sortable table headers
 for (const th of document.querySelectorAll('th.sortable')) {
@@ -2110,16 +1979,13 @@ for (const th of document.querySelectorAll('th.sortable')) {
       st.sortKey = sortKey;
       st.sortDir = 'desc';
     }
-    if (tableName === 'sources') renderSourcesTable();
-    else renderSessionsTable();
+    renderSourcesTable();
   });
 }
 
 // Filters
 document.getElementById('sourceSearch')?.addEventListener('input', renderSourcesTable);
 document.getElementById('sourceRiskFilter')?.addEventListener('change', renderSourcesTable);
-document.getElementById('sessionSearch')?.addEventListener('input', renderSessionsTable);
-document.getElementById('sessionRiskFilter')?.addEventListener('change', renderSessionsTable);
 
 // Auto-refresh
 function configureAutoRefresh() {

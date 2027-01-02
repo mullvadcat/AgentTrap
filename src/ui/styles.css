@@ -248,7 +248,7 @@ body.soc-body {
   transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.ctrl-btn { cursor: pointer; font-weight: 500; }
+.ctrl-btn { cursor: pointer; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
 .ctrl-btn:hover {
   background: var(--surface-hover);
   color: var(--text-bright);
@@ -650,7 +650,7 @@ body.soc-body {
   gap: 0.32rem;
   font-size: 0.76rem;
   color: var(--text);
-  max-width: 210px;
+  max-width: 185px;
 }
 .geo-flag { font-size: 0.92rem; line-height: 1; flex: none; }
 .geo-label {
@@ -1122,6 +1122,7 @@ td.cell-time {
   container-type: inline-size;
   border: 1px solid rgba(56, 189, 248, 0.13);
   border-radius: 6px;
+  scrollbar-gutter: stable;
 }
 
 table {
@@ -1155,7 +1156,7 @@ thead th.sort-desc::after { content: " ▼"; color: var(--cyan); font-size: 0.65
 
 th, td {
   text-align: left;
-  padding: 0.5rem 0.65rem;
+  padding: 0.46rem 0.55rem;
   border-bottom: 1px solid rgba(56, 189, 248, 0.09);
   vertical-align: middle;
 }
@@ -1163,13 +1164,19 @@ th, td {
 tbody tr { transition: background 0.1s ease; }
 tbody tr.row-clickable { cursor: pointer; }
 tbody tr:hover td { background: rgba(34, 211, 238, 0.06); }
-td.mono { font-family: var(--mono); }
+td.mono { font-family: var(--mono); white-space: nowrap; }
 td.cell-path {
   font-family: var(--mono);
-  max-width: 240px;
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+th.cell-action,
+td.cell-action {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
 }
 
 /* Right-Side Slide-Over Forensic Drawer */

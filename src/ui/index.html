@@ -193,17 +193,14 @@
       </div>
     </section>
 
-    <!-- Panel 2: Unified Source Tracking View (By IP | Sessions) -->
+    <!-- Panel 2: Unified Source Tracking View -->
     <section id="panelSources" role="tabpanel" aria-labelledby="tabSources" class="tab-panel" hidden>
       <div class="panel-card">
         <div class="panel-head panel-head-wrap">
           <div class="panel-title-group">
             <h2 data-i18n="sourcesViewHeading">Source Tracking</h2>
           </div>
-          <div class="seg-toggle" role="group" aria-label="Tracking view mode">
-            <button type="button" id="viewModeIpsBtn" class="seg-btn active" data-i18n="viewModeIps">By IP</button>
-            <button type="button" id="viewModeSessionsBtn" class="seg-btn" data-i18n="viewModeSessions">Sessions</button>
-          </div>
+          <span id="sourcesCountMeta" class="table-count-meta"></span>
         </div>
 
         <div id="subViewIps">
@@ -212,11 +209,11 @@
               <button type="button" class="chip-btn active" data-chip="all" data-i18n="chipAll">All</button>
               <button type="button" class="chip-btn" data-chip="ai" data-i18n="chipAi">AI / Agent</button>
               <button type="button" class="chip-btn" data-chip="multi_host" data-i18n="chipMultiHost">Multi-Host &gt;1</button>
+              <button type="button" class="chip-btn" data-chip="mcp" data-i18n="chipMcp">MCP</button>
               <button type="button" class="chip-btn" data-chip="high" data-i18n="chipHigh">High Risk ≥70</button>
               <button type="button" class="chip-btn" data-chip="blocked" data-i18n="chipBlocked">Blocked</button>
             </div>
             <div class="filter-bar">
-              <span id="sourcesCountMeta" class="table-count-meta"></span>
               <input type="search" id="sourceSearch" class="ctrl-input" data-i18n-placeholder="searchIpPlaceholder" placeholder="Filter IP, location, or path...">
               <select id="sourceRiskFilter" class="ctrl-select" aria-label="Risk filter">
                 <option value="0" data-i18n="riskAll">All Risks</option>
@@ -240,48 +237,10 @@
                   <th class="sortable" data-table="sources" data-sort="last_seen" data-i18n="colLastSeen">Last Seen</th>
                   <th data-i18n="colLastPath">Last Path</th>
                   <th data-i18n="colInferred">Client Class</th>
-                  <th data-i18n="colAction">Detail</th>
+                  <th class="cell-action" data-i18n="colAction">Detail</th>
                 </tr>
               </thead>
               <tbody id="sourcesBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div id="subViewSessions" hidden>
-          <div class="subview-toolbar">
-            <div class="quick-chips" id="sessionQuickChips" role="group" aria-label="Session quick filters">
-              <button type="button" class="chip-btn active" data-chip="all" data-i18n="chipAll">All</button>
-              <button type="button" class="chip-btn" data-chip="ai" data-i18n="chipAi">AI / Agent</button>
-              <button type="button" class="chip-btn" data-chip="high" data-i18n="chipHigh">High Risk ≥70</button>
-              <button type="button" class="chip-btn" data-chip="mcp" data-i18n="chipMcp">MCP</button>
-            </div>
-            <div class="filter-bar">
-              <span id="sessionsCountMeta" class="table-count-meta"></span>
-              <input type="search" id="sessionSearch" class="ctrl-input" data-i18n-placeholder="searchSidPlaceholder" placeholder="Filter session, IP, or location...">
-              <select id="sessionRiskFilter" class="ctrl-select" aria-label="Session risk filter">
-                <option value="0" data-i18n="riskAll">All Risks</option>
-                <option value="40" data-i18n="riskMedPlus">Risk ≥ 40</option>
-                <option value="70" data-i18n="riskHighPlus">Risk ≥ 70</option>
-              </select>
-            </div>
-          </div>
-          <div class="table-wrapper" tabindex="0" role="region" aria-label="Observed sessions table">
-            <table>
-              <thead>
-                <tr>
-                  <th data-i18n="colSid">Session</th>
-                  <th data-i18n="colIps">IPs</th>
-                  <th data-i18n="colGeo">Location / GeoIP</th>
-                  <th class="sortable" data-table="sessions" data-sort="requests" data-i18n="colReqs">Requests</th>
-                  <th class="sortable" data-table="sessions" data-sort="mcp_calls" data-i18n="colMcp">MCP</th>
-                  <th data-i18n="colInferred">Client Class</th>
-                  <th class="sortable" data-table="sessions" data-sort="max_risk" data-i18n="colRisk">Risk</th>
-                  <th class="sortable" data-table="sessions" data-sort="last_seen" data-i18n="colLastSeen">Last Seen</th>
-                  <th data-i18n="colAction">Detail</th>
-                </tr>
-              </thead>
-              <tbody id="sessionsBody"></tbody>
             </table>
           </div>
         </div>

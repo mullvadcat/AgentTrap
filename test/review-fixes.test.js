@@ -243,7 +243,7 @@ test('UI Upgrade: removes New Run button, adds GeoIP/chips/drawer, and keeps zer
   assert.doesNotMatch(html, /id="newRunBtn"/);
   assert.match(html, /id="learnedBody"/);
   assert.match(html, /id="sourceQuickChips"/);
-  assert.match(html, /id="sessionQuickChips"/);
+  assert.match(html, /class="cell-action"/);
   assert.match(html, /class="forensic-drawer"/);
   assert.match(appJs, /\/api\/learned/);
   assert.match(appJs, /resolveClientClassification/);
@@ -659,22 +659,19 @@ test('Overview: hybrid global_topology includes deep explorers, risk_feed dedupl
   const indexHtml = await fs.readFile(path.join(ROOT, 'src', 'ui', 'index.html'), 'utf8');
   assert.doesNotMatch(indexHtml, /\sstyle=/i);
 
-  // Merged Source Tracking view & Forensic Drawer embedded topology checks
+  // Single unified Source Tracking view & Forensic Drawer embedded topology checks
   assert.match(indexHtml, /id="tabOverview"/);
   assert.match(indexHtml, /id="tabSources"/);
   assert.doesNotMatch(indexHtml, /id="tabSessions"/);
-  assert.match(indexHtml, /id="viewModeIpsBtn"/);
-  assert.match(indexHtml, /id="viewModeSessionsBtn"/);
+  assert.doesNotMatch(indexHtml, /id="subViewSessions"/);
   assert.match(indexHtml, /id="subViewIps"/);
-  assert.match(indexHtml, /id="subViewSessions"/);
   assert.match(indexHtml, /data-chip="multi_host"/);
+  assert.match(indexHtml, /data-chip="mcp"/);
   assert.match(indexHtml, /id="drawerBackBtn"/);
   assert.match(indexHtml, /id="drawerCopyBtn"/);
   assert.match(indexHtml, /id="sourcesCountMeta"/);
-  assert.match(indexHtml, /id="sessionsCountMeta"/);
   const appJs = await fs.readFile(path.join(ROOT, 'src', 'ui', 'app.js'), 'utf8');
   assert.match(appJs, /drawerMapSvg/);
-  assert.match(appJs, /setTrackingView/);
   assert.match(appJs, /secLinkedSessions/);
   assert.match(appJs, /drawerReqSeq/);
 });
