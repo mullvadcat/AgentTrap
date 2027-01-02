@@ -22,7 +22,7 @@ const MAX_SOURCE_PATHS = 16;
 const MAX_SOURCE_HOSTS = 24;
 const MAX_SOURCE_TAGS = 24;
 const MAX_BUCKET_IPS = 512;
-const MAX_HOST_EDGES_PER_SESSION = 64;
+const MAX_HOST_EDGES_PER_SESSION = 512;
 
 const GUEST_SID = '00000000';
 const GENERIC_CALLBACK_ROOTS = new Set([
@@ -956,8 +956,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     });
     if (sortedByTime.length > 0) root = sortedByTime[0][0];
 
-    // Multi-source BFS for exact hop depth
+    // Multi-source BFS for exact hop depth + parent pointers for deepest_path
     const depthMap = new Map();
+    const parentMap = new Map();
     const queue = [];
     if (root !== null) {
       depthMap.set(root, 0);
@@ -979,21 +980,43 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       for (const nxt of adj.get(cur) || []) {
         if (!depthMap.has(nxt)) {
           depthMap.set(nxt, curDepth + 1);
+          parentMap.set(nxt, cur);
           queue.push(nxt);
         }
       }
     }
 
     let maxDepth = 0;
+    let deepestNode = null;
+    let deepestAny = null;
     const nodes = allHosts.map(([host, meta]) => {
       const depth = depthMap.get(host) ?? 0;
       if (depth > maxDepth) maxDepth = depth;
-      return { host, visited: meta.visited, count: meta.count, first_ts: meta.firstTs, depth };
+      const rec = { host, visited: meta.visited, count: meta.count, first_ts: meta.firstTs, depth };
+      if (!deepestAny || depth > deepestAny.depth || (depth === deepestAny.depth && rec.count > deepestAny.count)) {
+        deepestAny = rec;
+      }
+      if (rec.visited && (!deepestNode || depth > deepestNode.depth || (depth === deepestNode.depth && rec.count > deepestNode.count))) {
+        deepestNode = rec;
+      }
+      return rec;
     });
+
+    const targetNode = deepestNode || deepestAny;
+    const deepestPath = [];
+    const seenPath = new Set();
+    let cursor = targetNode ? targetNode.host : null;
+    while (cursor && !seenPath.has(cursor)) {
+      seenPath.add(cursor);
+      deepestPath.push(cursor);
+      cursor = parentMap.get(cursor) || null;
+    }
+    deepestPath.reverse();
 
     return {
       root,
       max_depth: maxDepth,
+      deepest_path: deepestPath,
       nodes,
       edges: orderedEdges.map((e) => ({
         from: e.from,

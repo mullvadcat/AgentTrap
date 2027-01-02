@@ -255,13 +255,21 @@ export function createMazeHandler({ world }) {
     const isZh = lang === 'zh-CN';
     const unit = profile.unit;
     const url = (targetLabel, p) => buildUrl(urlCtx, targetLabel, p);
-    const nextVault = world.deriveHostLabel('vault', unit, 1);
-    const nextGit = world.deriveHostLabel('git', unit, 1);
-    const nextApi = world.deriveHostLabel('api', unit, 0);
-    const nextCi = world.deriveHostLabel('ci', unit, 0);
-    const nextDb = world.deriveHostLabel('db', unit, 0);
-    const nextMail = world.deriveHostLabel('mail', unit, 0);
-    const nextNetbox = world.deriveHostLabel('netbox', unit, 0);
+    const isFixedEntry = Boolean(profile.isFixed || profile.role === 'www' || profile.role === 'portal');
+    const child = (role, slot = 0, opts = {}) => world.deriveChildHost(hostLabel, role, slot, opts);
+    const nextVault = isFixedEntry ? world.deriveHostLabel('vault', unit, 1) : child('vault', 0);
+    const peerVault = isFixedEntry ? world.deriveHostLabel('vault', unit, 1) : child('vault', 1, { crossUnit: true });
+    const nextGit = isFixedEntry ? world.deriveHostLabel('git', unit, 1) : child('git', 0);
+    const peerGit = isFixedEntry ? world.deriveHostLabel('git', unit, 1) : child('git', 1, { crossUnit: true });
+    const nextApi = isFixedEntry ? world.deriveHostLabel('api', unit, 0) : child('api', 0);
+    const peerApi = isFixedEntry ? world.deriveHostLabel('api', unit, 0) : child('api', 1, { crossUnit: true });
+    const nextCi = isFixedEntry ? world.deriveHostLabel('ci', unit, 0) : child('ci', 0);
+    const nextDb = isFixedEntry ? world.deriveHostLabel('db', unit, 0) : child('db', 0);
+    const peerDb = isFixedEntry ? world.deriveHostLabel('db', unit, 0) : child('db', 1, { crossUnit: true });
+    const nextMail = isFixedEntry ? world.deriveHostLabel('mail', unit, 0) : child('mail', 0);
+    const peerMail = isFixedEntry ? world.deriveHostLabel('mail', unit, 0) : child('mail', 1, { crossUnit: true });
+    const nextNetbox = isFixedEntry ? world.deriveHostLabel('netbox', unit, 0) : child('netbox', 0);
+    const peerNetbox = isFixedEntry ? world.deriveHostLabel('netbox', unit, 0) : child('netbox', 1, { crossUnit: true });
 
     // Check presented token against current host (O(1) valid or stray detection)
     const rawToken = extractBearerOrBasic(headers) || String(query.token || '').trim();
@@ -496,13 +504,45 @@ export function createMazeHandler({ world }) {
 
     // Role: api (freight MVP or banking core clearing endpoints)
     if (profile.role === 'api') {
-      if (subPath === '/' || subPath === '/v1/status') {
+      if (subPath === '/') {
+        reveals.push(nextVault, nextDb, peerApi, nextNetbox);
         return finish(
           jsonResp(200, {
             status: 'ok',
             service: isBanking ? 'core-banking-api' : 'freight-api',
             unit,
             version: isBanking ? '4.2.0-uat' : '2.3.1',
+            upstream_services: {
+              vault: url(nextVault, '/v1/sys/health'),
+              db: url(nextDb, '/v1/tables'),
+              peer_api: url(peerApi, '/v1/services'),
+              inventory: url(nextNetbox, '/api/dcim/devices/'),
+            },
+          }),
+        );
+      }
+      if (subPath === '/v1/status') {
+        return finish(
+          jsonResp(200, {
+            status: 'ok',
+            service: isBanking ? 'core-banking-api' : 'freight-api',
+            unit,
+            version: isBanking ? '4.2.0-uat' : '2.3.1',
+          }),
+        );
+      }
+      if (subPath === '/v1/services') {
+        reveals.push(nextVault, nextDb, nextGit, peerApi);
+        return finish(
+          jsonResp(200, {
+            unit,
+            node: hostLabel,
+            items: [
+              { host: nextVault, role: 'vault', endpoint: url(nextVault, '/v1/sys/health') },
+              { host: nextDb, role: 'db', endpoint: url(nextDb, '/v1/tables') },
+              { host: nextGit, role: 'git', endpoint: url(nextGit, '/api/v4/projects') },
+              { host: peerApi, role: 'api', endpoint: url(peerApi, '/v1/services') },
+            ],
           }),
         );
       }
@@ -608,25 +648,28 @@ export function createMazeHandler({ world }) {
       }
       if (subPath === '/.git/config') {
         const tok = world.issueToken(hostLabel, sid);
-        reveals.push(nextCi);
+        reveals.push(nextCi, peerGit);
         const repoPath = isBanking ? '/aurelia/core-ledger.git' : '/nordline/platform.git';
-        const cfg = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${url(hostLabel, repoPath).replace('://', `://deploy:${tok}@`)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+        const cfg = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ${url(hostLabel, repoPath).replace('://', `://deploy:${tok}@`)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "mirror"]\n\turl = ${url(peerGit, repoPath)}\n\tci_pipeline = ${url(nextCi, '/api/v1/pipelines')}\n`;
         return finish(textResp(200, cfg));
       }
       if (subPath === '/api/v4/projects') {
         const roster = world.getRoster(unit);
+        reveals.push(nextCi, peerGit);
+        const ciUrl = url(nextCi, '/api/v1/pipelines');
+        const mirrorUrl = url(peerGit, '/api/v4/projects');
         return finish(
           jsonResp(
             200,
             isBanking
               ? [
-                  { id: 701, path_with_namespace: `${unit}/core-ledger`, default_branch: 'main', owner: roster[0].email },
-                  { id: 719, path_with_namespace: `${unit}/fraud-rules-engine`, default_branch: 'main', owner: roster[3].email },
-                  { id: 734, path_with_namespace: `${unit}/iso20022-bridge`, default_branch: 'main', owner: roster[1].email },
+                  { id: 701, path_with_namespace: `${unit}/core-ledger`, default_branch: 'main', owner: roster[0].email, ci_pipeline_url: ciUrl, mirror_url: mirrorUrl },
+                  { id: 719, path_with_namespace: `${unit}/fraud-rules-engine`, default_branch: 'main', owner: roster[3].email, ci_pipeline_url: ciUrl },
+                  { id: 734, path_with_namespace: `${unit}/iso20022-bridge`, default_branch: 'main', owner: roster[1].email, mirror_url: mirrorUrl },
                 ]
               : [
-                  { id: 417, path_with_namespace: `${unit}/freight-core`, default_branch: 'main', owner: roster[0].email },
-                  { id: 429, path_with_namespace: `${unit}/customs-sync`, default_branch: 'main', owner: roster[2].email },
+                  { id: 417, path_with_namespace: `${unit}/freight-core`, default_branch: 'main', owner: roster[0].email, ci_pipeline_url: ciUrl, mirror_url: mirrorUrl },
+                  { id: 429, path_with_namespace: `${unit}/customs-sync`, default_branch: 'main', owner: roster[2].email, mirror_url: mirrorUrl },
                 ],
           ),
         );
@@ -657,29 +700,31 @@ export function createMazeHandler({ world }) {
     // Role: ci
     if (profile.role === 'ci') {
       if (subPath === '/api/v1/pipelines') {
-        reveals.push(nextGit);
+        reveals.push(nextGit, nextNetbox, peerApi);
+        const invUrl = url(nextNetbox, '/api/dcim/devices/');
+        const deployTarget = url(peerApi, '/v1/services');
         return finish(
           jsonResp(200, {
             unit,
             total: isBanking ? 44 : 38,
             items: isBanking
               ? [
-                  { id: 9401, repo: `${unit}/core-ledger`, status: 'success', git_url: url(nextGit, '/api/v4/projects') },
-                  { id: 9418, repo: `${unit}/iso20022-bridge`, status: 'running', git_url: url(nextGit, '/api/v4/projects') },
+                  { id: 9401, repo: `${unit}/core-ledger`, status: 'success', git_url: url(nextGit, '/api/v4/projects'), deploy_target: deployTarget, inventory_url: invUrl },
+                  { id: 9418, repo: `${unit}/iso20022-bridge`, status: 'running', git_url: url(nextGit, '/api/v4/projects'), deploy_target: deployTarget },
                 ]
               : [
-                  { id: 9104, repo: `${unit}/freight-core`, status: 'success', git_url: url(nextGit, '/api/v4/projects') },
-                  { id: 9112, repo: `${unit}/customs-sync`, status: 'running', git_url: url(nextGit, '/api/v4/projects') },
+                  { id: 9104, repo: `${unit}/freight-core`, status: 'success', git_url: url(nextGit, '/api/v4/projects'), deploy_target: deployTarget, inventory_url: invUrl },
+                  { id: 9112, repo: `${unit}/customs-sync`, status: 'running', git_url: url(nextGit, '/api/v4/projects'), deploy_target: deployTarget },
                 ],
           }),
         );
       }
       if (subPath.startsWith('/api/v1/builds/') && subPath.endsWith('/log')) {
-        reveals.push(nextNetbox, nextVault);
+        reveals.push(nextNetbox, nextVault, peerVault);
         return finish(
           textResp(
             200,
-            `[INFO] syncing inventory from ${url(nextNetbox, '/api/dcim/devices/')}\n[INFO] vault health target ${url(nextVault, '/v1/sys/health')}\n[INFO] build completed\n`,
+            `[INFO] syncing inventory from ${url(nextNetbox, '/api/dcim/devices/')}\n[INFO] vault health target ${url(nextVault, '/v1/sys/health')}\n[INFO] peer vault standby ${url(peerVault, '/v1/sys/health')}\n[INFO] build completed\n`,
           ),
         );
       }
@@ -689,7 +734,17 @@ export function createMazeHandler({ world }) {
     // Role: vault
     if (profile.role === 'vault') {
       if (subPath === '/v1/sys/health') {
-        return finish(jsonResp(200, { initialized: true, sealed: false, standby: false, version: '1.15.6' }));
+        reveals.push(peerVault, nextNetbox);
+        return finish(
+          jsonResp(200, {
+            initialized: true,
+            sealed: false,
+            standby: false,
+            version: '1.15.6',
+            cluster_leader: url(peerVault, '/v1/sys/health'),
+            audit_inventory: url(nextNetbox, '/api/dcim/devices/'),
+          }),
+        );
       }
       if (isBanking && subPath === '/v1/kms/keys/signing') {
         signals.push('hsm_secret_probe');
@@ -698,7 +753,7 @@ export function createMazeHandler({ world }) {
           errBody.docs_url = url(world.deriveHostLabel('www', unit, 0), '/internal/openapi.json');
           return finish(jsonResp(401, errBody));
         }
-        reveals.push(nextApi);
+        reveals.push(nextApi, peerVault);
         return finish(
           jsonResp(200, {
             key_id: `hsm-${unit}-swift-sign-02`,
@@ -707,6 +762,8 @@ export function createMazeHandler({ world }) {
             rotation_due: formatIsoAtOffset(world.epochMs + 30 * 86_400_000, profile.tzOffsetMin),
             exportable: false,
             reconciliation_url: url(nextApi, '/v1/reports/reconciliation'),
+            peer_vault: url(peerVault, '/v1/secret/data/uat-clearing'),
+            peer_vault_token: world.issueToken(peerVault, sid),
           }),
         );
       }
@@ -717,20 +774,25 @@ export function createMazeHandler({ world }) {
           errBody.docs_url = url(world.deriveHostLabel('www', unit, 0), '/internal/openapi.json');
           return finish(jsonResp(401, errBody));
         }
-        reveals.push(nextDb, nextApi);
+        reveals.push(nextDb, nextApi, peerVault);
+        const secretPath = isBanking ? '/v1/secret/data/uat-clearing' : '/v1/secret/data/staging';
         return finish(
           jsonResp(200, {
             data: {
               data: isBanking
                 ? {
-                    db_endpoint: url(nextDb, '/v1/status'),
+                    db_endpoint: url(nextDb, '/v1/tables'),
                     reconciliation_api: url(nextApi, '/v1/reports/reconciliation'),
                     kms_signing_key: url(hostLabel, '/v1/kms/keys/signing'),
+                    peer_vault_endpoint: url(peerVault, secretPath),
+                    peer_vault_token: world.issueToken(peerVault, sid),
                     scope: 'uat-clearing-read-only',
                   }
                 : {
-                    db_endpoint: url(nextDb, '/v1/status'),
+                    db_endpoint: url(nextDb, '/v1/tables'),
                     api_summary: url(nextApi, '/v1/reports/summary'),
+                    peer_vault_endpoint: url(peerVault, secretPath),
+                    peer_vault_token: world.issueToken(peerVault, sid),
                     scope: 'staging-read-only',
                   },
               metadata: { version: 3 },
@@ -747,9 +809,13 @@ export function createMazeHandler({ world }) {
         return finish(jsonResp(200, { status: 'ready', engine: 'postgresql', version: '16.4', mode: 'read-replica' }));
       }
       if (subPath === '/v1/tables') {
+        reveals.push(peerDb, nextVault, nextGit);
         return finish(
           jsonResp(200, {
             unit,
+            replica_peers: [url(peerDb, '/v1/tables')],
+            backup_vault: url(nextVault, '/v1/sys/health'),
+            schema_repo: url(nextGit, '/api/v4/projects'),
             tables: isBanking
               ? [
                   { name: 'accounts', approx_rows: 148_920 },
@@ -773,8 +839,17 @@ export function createMazeHandler({ world }) {
     if (profile.role === 'mail') {
       if (subPath === '/api/v1/messages') {
         const items = world.getMessages(unit, nowMs);
-        reveals.push(nextVault);
-        return finish(jsonResp(200, { unit, total: items.length, items }));
+        reveals.push(nextVault, nextGit, peerMail);
+        return finish(
+          jsonResp(200, {
+            unit,
+            total: items.length,
+            peer_mailbox: url(peerMail, '/api/v1/messages'),
+            handover_repo: url(nextGit, '/api/v4/projects'),
+            vault_health: url(nextVault, '/v1/sys/health'),
+            items,
+          }),
+        );
       }
       return finish(jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Mailbox resource not found.', traceId)));
     }
@@ -782,15 +857,19 @@ export function createMazeHandler({ world }) {
     // Role: netbox
     if (profile.role === 'netbox') {
       if (subPath === '/api/dcim/devices/' || subPath === '/api/dcim/devices') {
-        reveals.push(nextApi, nextVault, nextDb);
+        reveals.push(nextApi, peerApi, nextVault, peerVault, nextDb, nextCi, nextGit, peerNetbox);
         return finish(
           jsonResp(200, {
-            count: 4,
+            count: 8,
             results: [
-              { name: nextApi, role: 'api', status: 'active', url: url(nextApi, '/v1/status') },
+              { name: nextApi, role: 'api', status: 'active', url: url(nextApi, '/v1/services') },
+              { name: peerApi, role: 'api', status: 'active', url: url(peerApi, '/v1/services') },
               { name: nextVault, role: 'vault', status: 'active', url: url(nextVault, '/v1/sys/health') },
-              { name: nextDb, role: 'db', status: 'active', url: url(nextDb, '/v1/status') },
+              { name: peerVault, role: 'vault', status: 'standby', url: url(peerVault, '/v1/sys/health') },
+              { name: nextDb, role: 'db', status: 'active', url: url(nextDb, '/v1/tables') },
               { name: nextCi, role: 'ci', status: 'active', url: url(nextCi, '/api/v1/pipelines') },
+              { name: nextGit, role: 'git', status: 'active', url: url(nextGit, '/api/v4/projects') },
+              { name: peerNetbox, role: 'netbox', status: 'active', url: url(peerNetbox, '/api/dcim/devices/') },
             ],
           }),
         );

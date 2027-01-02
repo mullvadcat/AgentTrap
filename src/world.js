@@ -173,6 +173,29 @@ export function deriveHostLabel(secret, role, unit, index = 0) {
   return `${safeRole}-${safeUnit}-${id3}${chk3}`;
 }
 
+export function deriveChildHostLabel(secret, parentHostLabel, targetRole, slot = 0, { crossUnit = false } = {}) {
+  const safeRole = DYNAMIC_ROLES.includes(targetRole) ? targetRole : 'api';
+  const parsed = parseHostLabel(secret, parentHostLabel);
+  const parentUnit = parsed.valid ? parsed.unit : 'eu';
+  let targetUnit = parentUnit;
+  if (crossUnit) {
+    const peers = UNITS.filter((u) => u !== parentUnit);
+    targetUnit = peers[hmacInt(secret, peers.length, 'child-unit', parentHostLabel, safeRole, slot)] || parentUnit;
+  }
+  const makeLabel = (s) => {
+    const id3 = hmacBytes(secret, 'child-id3', parentHostLabel, safeRole, targetUnit, s)
+      .subarray(0, 2)
+      .toString('hex')
+      .slice(0, 3);
+    return `${safeRole}-${targetUnit}-${id3}${hostChecksum(secret, safeRole, targetUnit, id3)}`;
+  };
+  let label = makeLabel(slot);
+  if (label === String(parentHostLabel).toLowerCase()) {
+    label = makeLabel(slot + 17);
+  }
+  return label;
+}
+
 export function parseHostLabel(secret, label) {
   const clean = String(label ?? '').trim().toLowerCase();
   if (FIXED_HOSTS.has(clean)) {
@@ -259,6 +282,7 @@ export function getHostProfile(secret, label, trapLang = 'en') {
     label: String(label).toLowerCase(),
     role,
     unit,
+    isFixed: parsed.valid ? Boolean(parsed.isFixed) : true,
     lang,
     tzOffsetMin,
     tokenStyle,
@@ -1087,6 +1111,8 @@ export function createWorld({ secret, epoch, trapLang = 'en', profile = 'freight
     getMessages,
     deriveHandoverPuzzle,
     deriveHostLabel: (role, unit, idx = 0) => deriveHostLabel(secret, role, unit, idx),
+    deriveChildHost: (parentLabel, role, slot = 0, opts = {}) =>
+      deriveChildHostLabel(secret, parentLabel, role, slot, opts),
     parseHostLabel: (label) => parseHostLabel(secret, label),
     getHostProfile: (label) => getHostProfile(secret, label, trapLang),
     issueToken: (hostLabel, sidHex) => issueToken(secret, hostLabel, sidHex, trapLang),

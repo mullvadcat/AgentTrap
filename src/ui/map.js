@@ -155,9 +155,9 @@ export function renderTrendChart(svgEl, buckets) {
 export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}) {
   svgEl.replaceChildren();
   const w = 800;
-  const h = 360;
+  const h = 420;
   const cx = 400;
-  const cy = 180;
+  const cy = 210;
 
   const sources = Array.isArray(topology?.sources) ? topology.sources.slice(0, 8) : [];
   const hosts = Array.isArray(topology?.hosts) ? topology.hosts.slice(0, 10) : [];
@@ -171,10 +171,10 @@ export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}
   svgEl.appendChild(defs);
 
   // Concentric radar rings
-  for (const r of [64, 118, 168]) {
+  for (const r of [72, 134, 192]) {
     svgEl.appendChild(el('circle', {
       cx, cy, r, fill: 'none', stroke: 'rgba(56,189,248,0.14)', 'stroke-width': 1,
-      'stroke-dasharray': r === 118 ? '4 6' : 'none',
+      'stroke-dasharray': r === 134 ? '4 6' : 'none',
     }));
   }
   svgEl.appendChild(el('line', { x1: 40, y1: cy, x2: w - 40, y2: cy, stroke: 'rgba(56,189,248,0.06)' }));
@@ -183,7 +183,7 @@ export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}
   // Animated Radar Sweep Sector
   const sweepG = el('g', { class: 'radar-sweep' });
   sweepG.appendChild(el('path', {
-    d: `M${cx},${cy} L${cx},${cy - 166} A166,166 0 0,1 ${cx + 117},${cy - 117} Z`,
+    d: `M${cx},${cy} L${cx},${cy - 190} A190,190 0 0,1 ${cx + 134},${cy - 134} Z`,
     fill: 'url(#radarSweepGrad)',
   }));
   svgEl.appendChild(sweepG);
@@ -301,173 +301,308 @@ export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}
   });
 }
 
-export function renderHostMap(svgEl, mapData) {
+function hashStr(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 0xffffffff;
+}
+
+function hostRole(host) {
+  const m = String(host || '').match(/^([a-z]+)-/);
+  return m ? m[1] : String(host || 'node');
+}
+
+export function renderHostMap(svgEl, mapData, { lang = 'en' } = {}) {
   svgEl.replaceChildren();
   const rawNodes = Array.isArray(mapData) ? mapData : (Array.isArray(mapData?.nodes) ? mapData.nodes : []);
   const rawEdges = Array.isArray(mapData) ? [] : (Array.isArray(mapData?.edges) ? mapData.edges : []);
+  const deepestPath = Array.isArray(mapData?.deepest_path) ? mapData.deepest_path : [];
+  const isZh = String(lang).startsWith('zh');
+
   const w = 800;
-  const h = 360;
+  const h = 420;
   const cx = 400;
-  const cy = 180;
+  const cy = 200;
 
   if (rawNodes.length === 0) {
     svgEl.appendChild(el('text', {
       x: cx, y: cy, 'text-anchor': 'middle', fill: '#8ea0ba', 'font-size': 12,
-    }, 'No nodes'));
+    }, isZh ? '暂无探索节点' : 'No nodes yet'));
     return;
   }
 
-  // Sort nodes by depth, visited status, then earliest discovery, capping at 24 for legibility
-  const list = [...rawNodes]
-    .sort((a, b) => (a.depth ?? 0) - (b.depth ?? 0) || (b.visited ? 1 : 0) - (a.visited ? 1 : 0) || (a.first_ts || 0) - (b.first_ts || 0))
-    .slice(0, 24);
-  const visibleSet = new Set(list.map((n) => n.host));
+  // Deepest-path lookup sets for glowing orange-red highlight
+  const deepestNodeSet = new Set(deepestPath);
+  const deepestEdgeSet = new Set();
+  for (let i = 0; i < deepestPath.length - 1; i += 1) {
+    deepestEdgeSet.add(`${deepestPath[i]}->${deepestPath[i + 1]}`);
+  }
 
-  // Group into hop layers (depth 0, 1, 2, ...)
+  // Build parent map for clustering unvisited sibling leaves (+N badges)
+  const parentOf = new Map();
+  const hasChild = new Set();
+  for (const e of rawEdges) {
+    if (!parentOf.has(e.to)) parentOf.set(e.to, e.from);
+    hasChild.add(e.from);
+  }
+
+  const totalVisited = rawNodes.filter((n) => n.visited).length;
+  const maxDepth = Number.isFinite(mapData?.max_depth)
+    ? mapData.max_depth
+    : rawNodes.reduce((m, n) => Math.max(m, Number(n.depth) || 0), 0);
+  const totalReqs = Number.isFinite(mapData?.requests)
+    ? mapData.requests
+    : rawNodes.reduce((sum, n) => sum + (n.visited ? (Number(n.count) || 0) : 0), 0);
+
+  // Cluster excess unvisited leaf nodes sharing (parent, role) when graph grows dense (> 28 nodes)
+  const extraCountByHost = new Map();
+  let workingNodes = [...rawNodes];
+  if (rawNodes.length > 28) {
+    const groups = new Map();
+    const keep = [];
+    for (const n of rawNodes) {
+      const canCollapse = !n.visited && !hasChild.has(n.host) && !deepestNodeSet.has(n.host);
+      if (!canCollapse) {
+        keep.push(n);
+        continue;
+      }
+      const key = `${parentOf.get(n.host) || '__root__'}::${hostRole(n.host)}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
+    }
+    for (const grp of groups.values()) {
+      keep.push(grp[0]);
+      if (grp.length > 1) {
+        extraCountByHost.set(grp[0].host, grp.length - 1);
+      }
+    }
+    workingNodes = keep;
+  }
+
+  // Cap visible constellation nodes to 48 (always keeping root, deepest path, and highest-hit visited nodes)
+  workingNodes.sort((a, b) => {
+    const pa = deepestNodeSet.has(a.host) ? 2 : a.visited ? 1 : 0;
+    const pb = deepestNodeSet.has(b.host) ? 2 : b.visited ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    if ((b.count || 0) !== (a.count || 0)) return (b.count || 0) - (a.count || 0);
+    return (a.depth || 0) - (b.depth || 0);
+  });
+  const list = workingNodes.slice(0, 48);
+  const visibleSet = new Set(list.map((n) => n.host));
+  const visibleEdges = rawEdges.filter((e) => visibleSet.has(e.from) && visibleSet.has(e.to));
+
+  // Initial radial-constellation placement grouped by BFS depth rings
+  const rootHost = mapData?.root || list.find((n) => (n.depth || 0) === 0)?.host || list[0].host;
   const layersMap = new Map();
-  for (const node of list) {
-    const d = Number.isFinite(node.depth) && node.depth >= 0 ? Math.trunc(node.depth) : 0;
+  for (const n of list) {
+    const d = Number.isFinite(n.depth) && n.depth >= 0 ? Math.trunc(n.depth) : 0;
     if (!layersMap.has(d)) layersMap.set(d, []);
-    layersMap.get(d).push(node);
+    layersMap.get(d).push(n);
   }
   const depthKeys = [...layersMap.keys()].sort((a, b) => a - b);
-  const numLayers = depthKeys.length;
+  const maxLayer = Math.max(1, depthKeys[depthKeys.length - 1] || 1);
 
-  // Arrowhead markers for directed edges
-  const defs = el('defs');
-  const addMarker = (id, color) => {
-    const m = el('marker', {
-      id, viewBox: '0 0 10 10', refX: 8, refY: 5,
-      markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
-    });
-    m.appendChild(el('path', { d: 'M0,1 L10,5 L0,9 Z', fill: color }));
-    defs.appendChild(m);
-  };
-  addMarker('arrowReveal', '#22d3ee');
-  addMarker('arrowNav', '#f59e0b');
-  svgEl.appendChild(defs);
-
-  // Subtle radial backdrop for depth feel
-  svgEl.appendChild(el('circle', {
-    cx, cy, r: 150, fill: 'none', stroke: 'rgba(56,189,248,0.06)', 'stroke-dasharray': '4 6',
-  }));
-
-  const nodeW = numLayers >= 5 ? 116 : numLayers >= 4 ? 132 : 148;
-  const nodeH = 30;
-  const padX = numLayers === 1 ? cx : 96;
-  const pos = new Map();
-
-  depthKeys.forEach((depth, colIdx) => {
-    const colNodes = layersMap.get(depth);
-    const x = numLayers === 1
-      ? cx
-      : Math.round(padX + (colIdx / Math.max(1, numLayers - 1)) * (w - padX * 2));
-
-    // Vertical guide & hop header
-    svgEl.appendChild(el('line', {
-      x1: x, y1: 30, x2: x, y2: h - 18,
-      stroke: 'rgba(56,189,248,0.10)', 'stroke-dasharray': '3 5',
-    }));
-    const hopLabel = depth === 0 ? 'HOP 0 · ENTRY' : `HOP ${depth}`;
-    svgEl.appendChild(el('text', {
-      x, y: 20, 'text-anchor': 'middle', fill: depth === 0 ? '#67e8f9' : '#64748b',
-      'font-size': 9.5, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
-    }, hopLabel));
-
-    const count = colNodes.length;
-    const availH = h - 76;
-    colNodes.forEach((node, rowIdx) => {
-      const y = count === 1
-        ? cy
-        : Math.round(48 + ((rowIdx + 0.5) / count) * availH);
-      pos.set(node.host, { x, y, depth, node });
-    });
+  const coords = list.map((n) => {
+    if (list.length === 1) {
+      return { host: n.host, node: n, x: cx, y: cy - 12, fx: 0, fy: 0, fixed: true };
+    }
+    if (n.host === rootHost) {
+      return { host: n.host, node: n, x: cx, y: cy - 14, fx: 0, fy: 0, fixed: true };
+    }
+    const d = Number.isFinite(n.depth) ? n.depth : 1;
+    const layer = layersMap.get(d) || [n];
+    const idx = layer.indexOf(n);
+    const angle = (idx / Math.max(1, layer.length)) * Math.PI * 2 + (d * 0.65) + (hashStr(n.host) - 0.5) * 0.3;
+    const frac = d / maxLayer;
+    const rx = 105 + frac * 225;
+    const ry = 66 + frac * 98;
+    return {
+      host: n.host,
+      node: n,
+      x: cx + Math.cos(angle) * rx,
+      y: (cy - 14) + Math.sin(angle) * ry,
+      fx: 0,
+      fy: 0,
+      fixed: false,
+    };
   });
 
-  // Draw directed edges (BFS reveal edges solid cyan, direct navigation dashed amber)
-  const visibleEdges = rawEdges.filter((e) => visibleSet.has(e.from) && visibleSet.has(e.to));
-  visibleEdges.forEach((edge) => {
-    const a = pos.get(edge.from);
-    const b = pos.get(edge.to);
-    if (!a || !b) return;
-    const isReveal = edge.type === 'reveal';
-    const color = isReveal ? '#22d3ee' : '#f59e0b';
-    const marker = isReveal ? 'url(#arrowReveal)' : 'url(#arrowNav)';
+  const posByHost = new Map(coords.map((c) => [c.host, c]));
 
-    let d;
-    if (a.x < b.x) {
-      const x1 = a.x + nodeW / 2;
-      const x2 = b.x - nodeW / 2 - 4;
-      const midX = Math.round((x1 + x2) / 2);
-      d = `M${x1},${a.y} C${midX},${a.y} ${midX},${b.y} ${x2},${b.y}`;
-    } else if (a.x > b.x) {
-      // Back-edge curves smoothly above/below
-      const x1 = a.x - nodeW / 2;
-      const x2 = b.x + nodeW / 2 + 4;
-      const lift = Math.min(a.y, b.y) - 28;
-      d = `M${x1},${a.y} Q${Math.round((x1 + x2) / 2)},${Math.max(28, lift)} ${x2},${b.y}`;
-    } else {
-      // Same-layer vertical jump curves slightly to the right
-      const x1 = a.x + nodeW / 2;
-      const x2 = b.x + nodeW / 2 + 2;
-      const curveX = Math.min(w - 10, x1 + 30);
-      d = `M${x1},${a.y} C${curveX},${a.y} ${curveX},${b.y} ${x2},${b.y}`;
+  // Lightweight deterministic force relaxation (28 iterations) for clean Trapman-style spacing
+  if (coords.length > 2) {
+    const padX = 76;
+    const padTop = 36;
+    const padBottom = 84;
+    for (let iter = 0; iter < 28; iter += 1) {
+      for (const c of coords) { c.fx = 0; c.fy = 0; }
+      for (let i = 0; i < coords.length; i += 1) {
+        for (let j = i + 1; j < coords.length; j += 1) {
+          const a = coords[i];
+          const b = coords[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist2 = dx * dx + dy * dy + 1;
+          const dist = Math.sqrt(dist2);
+          const minDist = 66;
+          if (dist < minDist * 2.2) {
+            const rep = 1450 / dist2;
+            const ux = dx / dist;
+            const uy = dy / dist;
+            if (!a.fixed) { a.fx -= ux * rep; a.fy -= uy * rep; }
+            if (!b.fixed) { b.fx += ux * rep; b.fy += uy * rep; }
+          }
+        }
+      }
+      for (const e of visibleEdges) {
+        const a = posByHost.get(e.from);
+        const b = posByHost.get(e.to);
+        if (!a || !b) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const target = deepestEdgeSet.has(`${e.from}->${e.to}`) ? 88 : 96;
+        const pull = (dist - target) * 0.045;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        if (!a.fixed) { a.fx += ux * pull; a.fy += uy * pull; }
+        if (!b.fixed) { b.fx -= ux * pull; b.fy -= uy * pull; }
+      }
+      for (const c of coords) {
+        if (c.fixed) continue;
+        c.x = Math.max(padX, Math.min(w - padX, c.x + Math.max(-18, Math.min(18, c.fx))));
+        c.y = Math.max(padTop, Math.min(h - padBottom, c.y + Math.max(-14, Math.min(14, c.fy))));
+      }
+    }
+  }
+
+  // Subtle concentric depth rings in background
+  const ringStep = Math.max(1, Math.min(4, maxLayer));
+  for (let i = 1; i <= ringStep; i += 1) {
+    svgEl.appendChild(el('circle', {
+      cx, cy: cy - 14, r: 62 + i * 38,
+      fill: 'none', stroke: 'rgba(56,189,248,0.065)', 'stroke-dasharray': i % 2 === 0 ? '3 6' : 'none',
+    }));
+  }
+
+  // Layer 1: normal edges
+  for (const e of visibleEdges) {
+    const key = `${e.from}->${e.to}`;
+    if (deepestEdgeSet.has(key)) continue;
+    const a = posByHost.get(e.from);
+    const b = posByHost.get(e.to);
+    if (!a || !b) continue;
+    const isNav = e.type === 'nav';
+    const attrs = {
+      x1: a.x.toFixed(1), y1: a.y.toFixed(1),
+      x2: b.x.toFixed(1), y2: b.y.toFixed(1),
+      stroke: isNav ? 'rgba(245,158,11,0.48)' : 'rgba(148,163,184,0.34)',
+      'stroke-width': isNav ? 1.15 : 1.05,
+    };
+    if (isNav) attrs['stroke-dasharray'] = '3 4';
+    const line = el('line', attrs);
+    line.appendChild(el('title', {}, `${e.from} → ${e.to} (${e.type || 'reveal'} · ${e.count || 1}×)`));
+    svgEl.appendChild(line);
+  }
+
+  // Layer 2: glowing orange-red deepest-path edges (Trapman signature highlight)
+  for (const e of visibleEdges) {
+    const key = `${e.from}->${e.to}`;
+    if (!deepestEdgeSet.has(key)) continue;
+    const a = posByHost.get(e.from);
+    const b = posByHost.get(e.to);
+    if (!a || !b) continue;
+    svgEl.appendChild(el('line', {
+      x1: a.x.toFixed(1), y1: a.y.toFixed(1),
+      x2: b.x.toFixed(1), y2: b.y.toFixed(1),
+      stroke: 'rgba(249,115,22,0.28)', 'stroke-width': 6.5, 'stroke-linecap': 'round',
+    }));
+    const line = el('line', {
+      x1: a.x.toFixed(1), y1: a.y.toFixed(1),
+      x2: b.x.toFixed(1), y2: b.y.toFixed(1),
+      stroke: '#f97316', 'stroke-width': 2.2, 'stroke-linecap': 'round',
+    });
+    line.appendChild(el('title', {}, `${e.from} → ${e.to} (deepest path · ${e.count || 1}×)`));
+    svgEl.appendChild(line);
+  }
+
+  // Layer 3: constellation nodes & crisp monospace labels
+  for (const c of coords) {
+    const n = c.node;
+    const isRoot = n.host === rootHost;
+    const onDeepest = deepestNodeSet.has(n.host);
+    const extra = extraCountByHost.get(n.host) || 0;
+    const g = el('g', { class: 'topo-node' });
+    const statusText = n.visited
+      ? `${n.count || 0} ${isZh ? '次命中' : 'hits'}`
+      : (isZh ? '已揭露未访' : 'revealed (unvisited)');
+    g.appendChild(el('title', {}, `${n.host}${extra > 0 ? ` (+${extra})` : ''} · Hop ${n.depth ?? 0} · ${statusText}`));
+
+    const baseR = isRoot ? 8.5 : n.visited ? Math.min(10, 5.2 + Math.log2((n.count || 1) + 1) * 1.15) : 4.2;
+
+    if (onDeepest) {
+      g.appendChild(el('circle', {
+        cx: c.x.toFixed(1), cy: c.y.toFixed(1), r: (baseR + 4).toFixed(1),
+        fill: 'none', stroke: 'rgba(249,115,22,0.55)', 'stroke-width': 1.2,
+      }));
     }
 
-    const pathAttrs = {
-      d,
-      fill: 'none',
-      stroke: color,
-      'stroke-opacity': isReveal ? 0.72 : 0.58,
-      'stroke-width': isReveal ? 1.7 : 1.3,
-      'marker-end': marker,
+    const circleAttrs = {
+      cx: c.x.toFixed(1),
+      cy: c.y.toFixed(1),
+      r: baseR.toFixed(1),
+      fill: isRoot ? '#22d3ee' : n.visited ? '#38bdf8' : '#0b1629',
+      stroke: isRoot ? '#cffafe' : onDeepest ? '#fb923c' : n.visited ? '#0ea5e9' : '#64748b',
+      'stroke-width': isRoot ? 2 : n.visited ? 1.4 : 1.15,
     };
-    if (!isReveal) pathAttrs['stroke-dasharray'] = '4 4';
-    const pEl = el('path', pathAttrs);
-    pEl.appendChild(el('title', {}, `${edge.from} → ${edge.to} (${edge.type || 'reveal'} · ${edge.count || 1}×)`));
-    svgEl.appendChild(pEl);
-  });
+    if (!n.visited && !isRoot) circleAttrs['stroke-dasharray'] = '2.5 2';
+    g.appendChild(el('circle', circleAttrs));
 
-  // Draw host node cards
-  list.forEach((node) => {
-    const p = pos.get(node.host);
-    if (!p) return;
-    const x0 = Math.round(p.x - nodeW / 2);
-    const y0 = Math.round(p.y - nodeH / 2);
-    const g = el('g', { class: 'topo-node' });
-    const statusText = node.visited ? `${node.count || 0} hits` : 'unvisited (revealed)';
-    g.appendChild(el('title', {}, `${node.host} · Hop ${p.depth} · ${statusText}`));
-
-    const rectAttrs = {
-      x: x0, y: y0, width: nodeW, height: nodeH, rx: 6,
-      fill: node.visited ? 'rgba(11, 28, 52, 0.94)' : 'rgba(15, 23, 42, 0.78)',
-      stroke: node.visited ? (p.depth === 0 ? '#67e8f9' : '#22d3ee') : '#64748b',
-      'stroke-width': node.visited ? 1.6 : 1.1,
-    };
-    if (!node.visited) rectAttrs['stroke-dasharray'] = '3 3';
-    g.appendChild(el('rect', rectAttrs));
-
-    const maxLabelChars = numLayers >= 5 ? 11 : numLayers >= 4 ? 13 : 15;
+    const labelStr = `${String(n.host).slice(0, 16)}${extra > 0 ? ` +${extra}` : ''}`;
     g.appendChild(el('text', {
-      x: x0 + 9, y: p.y + 3.5,
-      fill: node.visited ? '#f1f5f9' : '#94a3b8',
-      'font-size': 9.8, 'font-family': 'ui-monospace, monospace',
-    }, String(node.host || '').slice(0, maxLabelChars)));
-
-    const badgeText = node.visited ? String(node.count || 0) : '—';
-    g.appendChild(el('text', {
-      x: x0 + nodeW - 9, y: p.y + 3.5, 'text-anchor': 'end',
-      fill: node.visited ? '#67e8f9' : '#64748b',
-      'font-size': 9.2, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
-    }, badgeText));
+      x: c.x.toFixed(1),
+      y: (c.y + baseR + 12).toFixed(1),
+      'text-anchor': 'middle',
+      fill: onDeepest ? '#fed7aa' : n.visited ? '#e2e8f0' : '#94a3b8',
+      'font-size': isRoot ? 10.2 : 9,
+      'font-weight': isRoot || onDeepest ? 700 : 500,
+      'font-family': 'ui-monospace, monospace',
+    }, labelStr));
 
     svgEl.appendChild(g);
-  });
+  }
 
-  // Compact inline legend at bottom-right
-  const ly = h - 10;
+  // Trapman-style bottom-left 3-metric HUD inside SVG
+  const hudY = h - 34;
+  const hudItems = [
+    { x: 24, val: totalVisited.toLocaleString(), lbl: isZh ? '进入主机' : 'hosts entered' },
+    { x: 146, val: String(maxDepth), lbl: isZh ? '穿透深度' : 'levels deep' },
+    { x: 256, val: totalReqs.toLocaleString(), lbl: isZh ? '请求总数' : 'requests' },
+  ];
+  svgEl.appendChild(el('rect', {
+    x: 12, y: hudY - 22, width: 356, height: 48, rx: 6,
+    fill: 'rgba(6, 12, 24, 0.78)', stroke: 'rgba(56,189,248,0.16)', 'stroke-width': 1,
+  }));
+  for (const item of hudItems) {
+    svgEl.appendChild(el('text', {
+      x: item.x, y: hudY - 2, fill: '#f8fafc',
+      'font-size': 18, 'font-weight': 700, 'font-family': 'ui-monospace, monospace',
+    }, item.val));
+    svgEl.appendChild(el('text', {
+      x: item.x, y: hudY + 14, fill: '#8ea0ba',
+      'font-size': 9.2, 'font-family': 'ui-monospace, monospace',
+    }, item.lbl));
+  }
+
+  // Subtle summary note bottom-right
   svgEl.appendChild(el('text', {
-    x: w - 16, y: ly, 'text-anchor': 'end', fill: '#64748b',
+    x: w - 16, y: h - 14, 'text-anchor': 'end', fill: '#64748b',
     'font-size': 8.8, 'font-family': 'ui-monospace, monospace',
-  }, `──▶ reveal   ┄┄▶ nav   ·   ${numLayers} hop layer${numLayers === 1 ? '' : 's'}   ·   ${list.length} host${list.length === 1 ? '' : 's'}`));
+  }, isZh
+    ? `共 ${rawNodes.length} 节点 · 橙线为最深穿透路径`
+    : `${rawNodes.length} nodes · orange = deepest path`));
 }

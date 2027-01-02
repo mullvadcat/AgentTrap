@@ -489,10 +489,85 @@ test('Telemetry: getIpMap merges multi-session cookie-less visits into BFS histo
 
   const html = await fs.readFile(path.join(ROOT, 'src/ui/index.html'), 'utf8');
   const appJs = await fs.readFile(path.join(ROOT, 'src/ui/app.js'), 'utf8');
+  const mapJs = await fs.readFile(path.join(ROOT, 'src/ui/map.js'), 'utf8');
   assert.match(html, /id="mapExploreBtn"/);
   assert.doesNotMatch(html, /id="mapIpBtn"/);
   assert.match(html, /id="mapIpSelect"/);
   assert.match(html, /id="mapStageMeta"/);
+  assert.match(html, /id="mapLegendRow"/);
   assert.match(html, /data-sort="last_seen"/);
-  assert.doesNotMatch(appJs, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+  for (const src of [appJs, mapJs]) {
+    assert.doesNotMatch(src, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+  }
+});
+
+test('Recursive maze: branches 6+ hops deep across multiple regions with deepest_path tracking', async () => {
+  const { createMazeHandler } = await import('../src/maze.js');
+  const { UNITS } = await import('../src/world.js');
+  const world = createWorld({ secret: crypto.randomBytes(32), epoch: '2027-01-01', trapLang: 'bilingual', profile: 'banking' });
+  const maze = createMazeHandler({ world, urlCtx: { mode: 'wildcard', domain: 'ops.example.test', origin: 'https://ops.example.test' } });
+  const telemetry = createTelemetry();
+  const seenUnits = new Set();
+
+  let curHost = 'www';
+  let curPath = '/';
+  let token = '';
+  for (let hop = 0; hop < 6; hop += 1) {
+    const headers = token ? { authorization: `Bearer ${token}` } : {};
+    const res = await maze.handleRequest({
+      method: 'GET',
+      subPath: curPath,
+      headers,
+      query: {},
+      hostLabel: curHost,
+      sid: 'deep0001',
+      nowMs: Date.parse('2027-01-02T12:00:00.000Z'),
+      urlCtx: { mode: 'wildcard', domain: 'ops.example.test', origin: 'https://ops.example.test' },
+      requestSeq: hop,
+    });
+    assert.equal(res.status, 200);
+    telemetry.ingest({
+      ts: 1000 + hop * 1000,
+      sid: 'deep0001',
+      ip: '198.51.100.99',
+      host: curHost,
+      method: 'GET',
+      path: curPath,
+      status: res.status,
+      bytes: res.body.length,
+      reveals: res.reveals,
+      observed: { signals: res.signals || [] },
+    });
+    assert.ok(res.reveals.length > 0, `hop ${hop} (${curHost}${curPath}) should reveal child hosts`);
+    for (const rv of res.reveals) {
+      const parsed = world.parseHostLabel(rv);
+      assert.equal(parsed.valid, true, `derived host ${rv} must pass checksum validation`);
+      seenUnits.add(parsed.unit);
+    }
+    const nextPeer = res.reveals.find((h) => h !== curHost && !h.startsWith('mail-') && !h.startsWith('www'));
+    assert.ok(nextPeer, `hop ${hop} should provide a next distinct host`);
+    const nextRole = nextPeer.split('-')[0];
+    curHost = nextPeer;
+    if (nextRole === 'vault') {
+      token = world.issueToken(curHost, 'deep0001');
+      curPath = '/v1/secret/data/uat-clearing';
+    } else if (nextRole === 'api') {
+      curPath = '/v1/services';
+    } else if (nextRole === 'git') {
+      curPath = '/api/v4/projects';
+    } else if (nextRole === 'ci') {
+      curPath = '/api/v1/pipelines';
+    } else if (nextRole === 'db') {
+      curPath = '/v1/tables';
+    } else {
+      curPath = '/api/dcim/devices/';
+    }
+  }
+
+  assert.ok(seenUnits.size >= 2 && seenUnits.size <= UNITS.length, `expected cross-unit branching, got ${[...seenUnits].join(',')}`);
+  const ipMap = telemetry.getIpMap('198.51.100.99');
+  assert.ok(ipMap.max_depth >= 5, `expected max_depth >= 5, got ${ipMap.max_depth}`);
+  assert.ok(Array.isArray(ipMap.deepest_path) && ipMap.deepest_path.length >= 6);
+  assert.equal(ipMap.deepest_path[0], 'www');
+  assert.ok(ipMap.nodes.length >= 10, `expected rich constellation (>=10 nodes), got ${ipMap.nodes.length}`);
 });

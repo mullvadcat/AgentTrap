@@ -114,6 +114,10 @@ const TEXT = {
     legMed: 'Medium (40-69)',
     legHigh: 'High (≥70)',
     legBlocked: 'Blocked / 403',
+    legMazeVisited: 'Host entered',
+    legMazeRevealed: 'Revealed (unvisited)',
+    legMazeDeepest: 'Deepest path',
+    legMazeCluster: 'More siblings',
     estimatedHeading: 'Model-Assumed Theoretical Estimates',
     estimateDisclaimer:
       'Per-IP estimates summed across active source IPs under a context-window growth model; cannot confirm actual client LLM usage or billing.',
@@ -242,6 +246,10 @@ const TEXT = {
     legMed: '中危 (40-69)',
     legHigh: '高危 (≥70)',
     legBlocked: '拦截 / 403',
+    legMazeVisited: '已进入主机',
+    legMazeRevealed: '已揭露未访',
+    legMazeDeepest: '最深穿透路径',
+    legMazeCluster: '同类折叠',
     estimatedHeading: '模型假设下的理论估算',
     estimateDisclaimer:
       '按每个来源 IP 独立套用上下文增长模型后汇总；无法直接观测客户端是否真实调用模型或实际计费。',
@@ -1144,6 +1152,38 @@ function renderMapMeta() {
   );
 }
 
+function renderMapLegend() {
+  const row = document.getElementById('mapLegendRow');
+  if (!row) return;
+  const dict = tDict();
+  row.replaceChildren();
+  const items = mapMode === 'explore'
+    ? [
+        { cls: 'dot dot-blue', label: dict.legMazeVisited },
+        { cls: 'dot dot-hollow', label: dict.legMazeRevealed },
+        { cls: 'dot dot-orange-line', label: dict.legMazeDeepest },
+        { cls: 'dot dot-cluster', label: dict.legMazeCluster, text: '+N' },
+      ]
+    : [
+        { cls: 'dot dot-cyan', label: dict.legLow },
+        { cls: 'dot dot-amber', label: dict.legMed },
+        { cls: 'dot dot-crimson', label: dict.legHigh },
+        { cls: 'dot dot-violet', label: dict.legBlocked },
+      ];
+  for (const item of items) {
+    const wrap = document.createElement('span');
+    wrap.className = 'leg-item';
+    const icon = document.createElement('i');
+    icon.className = item.cls;
+    if (item.text) icon.textContent = item.text;
+    const text = document.createElement('span');
+    text.textContent = item.label;
+    wrap.appendChild(icon);
+    wrap.appendChild(text);
+    row.appendChild(wrap);
+  }
+}
+
 function renderMap() {
   const dict = tDict();
   const svgEl = document.getElementById('mapSvg');
@@ -1163,9 +1203,10 @@ function renderMap() {
     titleEl.textContent = mapMode === 'explore' ? dict.mapExploreHeading : dict.mapHeading;
   }
   renderMapMeta();
+  renderMapLegend();
   if (mapMode === 'explore') {
     const data = exploreTarget.kind === 'session' ? activeMapSession : activeMapIpData;
-    renderHostMap(svgEl, data || { nodes: [], edges: [] });
+    renderHostMap(svgEl, data || { nodes: [], edges: [] }, { lang: currentLang });
   } else {
     renderGlobalTopology(svgEl, lastOverview?.global_topology || {}, {
       onSelectIp: (ip) => void openSource(ip),
