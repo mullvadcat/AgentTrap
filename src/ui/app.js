@@ -88,8 +88,13 @@ const TEXT = {
     geoDbFallback: 'GEOIP: LAN ONLY',
     geoDbFallbackTip: 'Drop GeoLite2-City.mmdb / dbip-city-lite.mmdb or geoip.tsv into data/geoip/ to enable full country/city/ASN attribution.',
     tabOverview: 'Overview',
-    tabSources: 'Source IPs',
-    tabSessions: 'Sessions',
+    tabSources: 'Source Tracking',
+    viewModeIps: 'By IP',
+    viewModeSessions: 'Sessions',
+    locateBigMapBtn: 'Open in Main Stage',
+    secTopology: 'Attack Exploration Topology',
+    secLinkedSessions: 'Observed Sessions',
+    drawerNoTopo: 'No host traversal recorded yet',
     refreshOff: 'Auto: Off',
     refresh10: 'Auto: 10s',
     refresh30: 'Auto: 30s',
@@ -132,7 +137,7 @@ const TEXT = {
     showPathTable: 'Show full path table',
     hostsBadgeUnit: 'hosts',
     hostLoadHeading: 'Runtime & Host Load',
-    sourcesViewHeading: 'Aggregated Source IPs',
+    sourcesViewHeading: 'Source Tracking',
     sessionsHeading: 'Observed Sessions',
     chipAll: 'All',
     chipAi: 'AI / Agent',
@@ -149,6 +154,7 @@ const TEXT = {
     colSid: 'Session',
     colIps: 'IPs',
     colReqs: 'Requests',
+    colHosts: 'Hosts',
     colSessionsCount: 'Sessions',
     colMcp: 'MCP',
     colBlocked: 'Blocked',
@@ -226,8 +232,13 @@ const TEXT = {
     geoDbFallback: 'GeoIP: 仅内网识别',
     geoDbFallbackTip: '将免费的 GeoLite2-City.mmdb / dbip-city-lite.mmdb 或 geoip.tsv 放入 data/geoip/ 目录，重启后即可离线显示完整国家/城市/ASN 归属。',
     tabOverview: '态势总览',
-    tabSources: '来源 IP 追踪',
-    tabSessions: '观测会话',
+    tabSources: '来源追踪',
+    viewModeIps: '按 IP 聚合',
+    viewModeSessions: '会话明细',
+    locateBigMapBtn: '定位到大图',
+    secTopology: '攻击探索拓扑',
+    secLinkedSessions: '关联会话',
+    drawerNoTopo: '暂无主机渗透路径',
     refreshOff: '自动刷新: 关',
     refresh10: '自动刷新: 10s',
     refresh30: '自动刷新: 30s',
@@ -270,7 +281,7 @@ const TEXT = {
     showPathTable: '展开完整路径明细表',
     hostsBadgeUnit: '主机',
     hostLoadHeading: '运行负载与协议分布',
-    sourcesViewHeading: '来源 IP 聚合统计',
+    sourcesViewHeading: '来源追踪',
     sessionsHeading: '观测会话明细',
     chipAll: '全部',
     chipAi: 'AI / 自动化',
@@ -287,6 +298,7 @@ const TEXT = {
     colSid: '会话',
     colIps: 'IP',
     colReqs: '请求数',
+    colHosts: '主机',
     colSessionsCount: '会话数',
     colMcp: 'MCP',
     colBlocked: '拦截',
@@ -363,6 +375,7 @@ let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute(
 let lastOverview = null;
 let lastLearned = [];
 let pathsFilterMode = 'all';
+let trackingView = 'ips';
 let mapMode = 'global';
 let exploreTarget = { kind: 'ip', value: '' };
 let activeMapSession = null;
@@ -659,7 +672,7 @@ function buildDrawerBlock(title, contentEl) {
   return block;
 }
 
-function showForensicDrawer(title, item, summaryPairs, payload) {
+function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) {
   const dict = tDict();
   const dlg = document.getElementById('detailDialog');
   document.getElementById('dialogTitle').textContent = title;
@@ -681,7 +694,7 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
     const topoBtn = document.createElement('button');
     topoBtn.type = 'button';
     topoBtn.className = 'drawer-topo-btn';
-    topoBtn.textContent = dict.viewIpTopoBtn;
+    topoBtn.textContent = dict.locateBigMapBtn;
     topoBtn.addEventListener('click', () => {
       if (dlg.open) dlg.close();
       const ovTab = document.getElementById('tabOverview');
@@ -711,6 +724,70 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
   // Structured forensic sections
   const sections = document.getElementById('dialogSections');
   sections.replaceChildren();
+
+  // Embedded Attack Exploration Topology SVG
+  const topoWrap = document.createElement('div');
+  topoWrap.className = 'drawer-topo-wrap';
+  const hasNodes = Array.isArray(mapData?.nodes) && mapData.nodes.length > 0;
+  if (hasNodes) {
+    const isZh = currentLang === 'zh-CN';
+    const metaBar = document.createElement('div');
+    metaBar.className = 'drawer-topo-meta';
+    const vHosts = mapData.visited_hosts ?? mapData.nodes.filter((n) => n.visited).length;
+    const mDepth = mapData.max_depth ?? 0;
+    const chips = [
+      isZh ? `${vHosts} 台主机` : `${vHosts} hosts`,
+      isZh ? `${mDepth} 跳深度` : `${mDepth} hops`,
+    ];
+    if (Number.isFinite(mapData.session_count)) {
+      chips.push(isZh ? `${mapData.session_count} 会话` : `${mapData.session_count} sess`);
+    }
+    const chipRow = document.createElement('div');
+    chipRow.className = 'drawer-topo-chips';
+    for (const cText of chips) {
+      const chip = document.createElement('span');
+      chip.className = 'meta-chip';
+      chip.textContent = cText;
+      chipRow.appendChild(chip);
+    }
+    metaBar.appendChild(chipRow);
+    const legRow = document.createElement('div');
+    legRow.className = 'drawer-topo-legend';
+    for (const [cls, lbl, txt] of [
+      ['dot dot-blue', dict.legMazeVisited, ''],
+      ['dot dot-hollow', dict.legMazeRevealed, ''],
+      ['dot dot-orange-line', dict.legMazeDeepest, ''],
+      ['dot dot-cluster', dict.legMazeCluster, '+N'],
+    ]) {
+      const itemEl = document.createElement('span');
+      itemEl.className = 'leg-item';
+      const icon = document.createElement('i');
+      icon.className = cls;
+      if (txt) icon.textContent = txt;
+      const span = document.createElement('span');
+      span.textContent = lbl;
+      itemEl.appendChild(icon);
+      itemEl.appendChild(span);
+      legRow.appendChild(itemEl);
+    }
+    metaBar.appendChild(legRow);
+    topoWrap.appendChild(metaBar);
+
+    const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgEl.id = 'drawerMapSvg';
+    svgEl.setAttribute('class', 'drawer-map-svg');
+    svgEl.setAttribute('viewBox', '0 0 800 420');
+    svgEl.setAttribute('role', 'img');
+    svgEl.setAttribute('aria-label', dict.secTopology);
+    renderHostMap(svgEl, mapData, { lang: currentLang });
+    topoWrap.appendChild(svgEl);
+  } else {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = dict.drawerNoTopo;
+    topoWrap.appendChild(empty);
+  }
+  sections.appendChild(buildDrawerBlock(dict.secTopology, topoWrap));
 
   const signals = Array.isArray(item?.signals) ? item.signals : [];
   const techniques = Array.isArray(item?.techniques)
@@ -767,13 +844,40 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
     renderLedMeters(
       meters,
       item.top_paths.slice(0, 6).map((p) => ({
-        label: p.path,
+        label: formatDisplayPath(p.path),
         value: p.hits,
         ratio: p.hits / maxP,
         tone: 'cyan',
       })),
     );
     sections.appendChild(buildDrawerBlock(dict.secTopPaths, meters));
+  }
+
+  if (Array.isArray(item?.sessions) && item.sessions.length > 0) {
+    const sList = document.createElement('div');
+    sList.className = 'drawer-sessions-list';
+    for (const sess of item.sessions.slice(0, 15)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'drawer-session-row';
+      const sidEl = document.createElement('span');
+      sidEl.className = 'ev-method';
+      sidEl.textContent = String(sess.sid);
+      const reqEl = document.createElement('span');
+      reqEl.className = 'ev-stat-inline';
+      reqEl.textContent = `${fmtNum(sess.requests || 0)} req${(sess.mcp_calls || 0) > 0 ? ` · ${sess.mcp_calls} MCP` : ''}`;
+      const rEl = makeRiskBadge(sess.max_risk ?? 0);
+      const tmEl = document.createElement('span');
+      tmEl.className = 'ev-time';
+      tmEl.textContent = fmtDateTime(sess.last_seen);
+      btn.appendChild(sidEl);
+      btn.appendChild(reqEl);
+      btn.appendChild(rEl);
+      btn.appendChild(tmEl);
+      btn.addEventListener('click', () => void openSession(sess.sid));
+      sList.appendChild(btn);
+    }
+    sections.appendChild(buildDrawerBlock(dict.secLinkedSessions, sList));
   }
 
   const recent = Array.isArray(item?.recent)
@@ -796,8 +900,9 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
       st.textContent = code > 0 ? String(code) : '—';
       const p = document.createElement('span');
       p.className = 'ev-path';
-      p.textContent = `${ev.host ? `${ev.host}` : ''}${ev.path || '/'}`;
-      p.title = p.textContent;
+      const rawFull = `${ev.host ? `${ev.host}` : ''}${ev.path || '/'}`;
+      p.textContent = `${ev.host ? `${ev.host}` : ''}${formatDisplayPath(ev.path || '/')}`;
+      p.title = rawFull;
       const tm = document.createElement('span');
       tm.className = 'ev-time';
       tm.textContent = fmtTime(ev.ts);
@@ -815,21 +920,25 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
 }
 
 async function openSource(ip) {
-  const res = await fetch(`/api/sources/${encodeURIComponent(ip)}`);
+  const [res, mapRes] = await Promise.all([
+    fetch(`/api/sources/${encodeURIComponent(ip)}`),
+    fetch(`/api/map/ip/${encodeURIComponent(ip)}`),
+  ]);
   if (res.status === 401) {
     window.location.href = '/login';
     return;
   }
   if (!res.ok) return;
   const det = await res.json();
+  const mapData = mapRes.ok ? await mapRes.json() : null;
   const dict = tDict();
   const summaryPairs = [
     [dict.colReqs, fmtNum(det.requests)],
+    [dict.colHosts, fmtNum(mapData?.visited_hosts ?? det.hosts?.length ?? 0)],
     [dict.colSessionsCount, fmtNum(det.sessions?.length || 0)],
     [dict.colMcp, fmtNum(det.mcp_calls)],
     [dict.colMaxRisk, String(det.max_risk ?? 0)],
     [dict.colBlocked, fmtNum(det.blocked_hits)],
-    ['Bytes', fmtNum(det.bytes)],
   ];
   if (det.estimated?.turns > 0) {
     summaryPairs.push(
@@ -838,7 +947,7 @@ async function openSource(ip) {
       [dict.eCost, `$${Number(det.estimated.low_usd || 0).toFixed(4)} - $${Number(det.estimated.high_usd || 0).toFixed(4)}`],
     );
   }
-  showForensicDrawer(`IP ${det.ip}`, det, summaryPairs, det);
+  showForensicDrawer(`IP ${det.ip}`, det, summaryPairs, det, mapData);
 }
 
 async function openSession(sid) {
@@ -850,6 +959,13 @@ async function openSession(sid) {
     window.location.href = '/login';
     return;
   }
+  const mapData = mapRes.ok ? await mapRes.json() : null;
+  if (mapData) {
+    activeMapSession = mapData;
+    if (mapMode === 'explore' && exploreTarget.kind === 'session' && exploreTarget.value === sid) {
+      renderMap();
+    }
+  }
   if (detRes.ok) {
     const det = await detRes.json();
     const dict = tDict();
@@ -859,19 +975,14 @@ async function openSession(sid) {
       [
         [dict.colIps, (det.ips || []).join(', ') || '—'],
         [dict.colReqs, fmtNum(det.observed?.requests || 0)],
+        [dict.colHosts, fmtNum(det.observed?.unique_hosts || 0)],
         [dict.colMcp, fmtNum(det.observed?.mcp_calls || 0)],
         [dict.colRisk, String(det.max_risk ?? 0)],
-        ['Hosts', fmtNum(det.observed?.unique_hosts || 0)],
         ['Duration', `${Math.round((det.duration_ms || 0) / 1000)}s`],
       ],
       det,
+      mapData,
     );
-  }
-  if (mapRes.ok) {
-    activeMapSession = await mapRes.json();
-    if (mapMode === 'explore' && exploreTarget.kind === 'session' && exploreTarget.value === sid) {
-      renderMap();
-    }
   }
 }
 
@@ -1027,7 +1138,25 @@ function renderSourcesTable() {
     geoTd.appendChild(makeGeoNode(s.geo));
     tr.appendChild(geoTd);
 
-    for (const val of [fmtNum(s.requests), fmtNum(s.sessions), fmtNum(s.mcp_calls), fmtNum(s.blocked_hits)]) {
+    const reqTd = document.createElement('td');
+    reqTd.className = 'mono';
+    reqTd.textContent = fmtNum(s.requests);
+    tr.appendChild(reqTd);
+
+    const hTd = document.createElement('td');
+    const vHosts = Number(s.visited_hosts ?? s.hosts_count ?? 0);
+    if (vHosts > 1) {
+      const hb = document.createElement('span');
+      hb.className = 'host-badge';
+      hb.textContent = `${fmtNum(vHosts)} ${dict.hostsBadgeUnit}`;
+      hTd.appendChild(hb);
+    } else {
+      hTd.className = 'mono';
+      hTd.textContent = fmtNum(vHosts);
+    }
+    tr.appendChild(hTd);
+
+    for (const val of [fmtNum(s.sessions), fmtNum(s.mcp_calls), fmtNum(s.blocked_hits)]) {
       const td = document.createElement('td');
       td.className = 'mono';
       td.textContent = val;
@@ -1042,7 +1171,7 @@ function renderSourcesTable() {
 
     const pTd = document.createElement('td');
     pTd.className = 'cell-path';
-    pTd.textContent = s.last_path || '—';
+    pTd.textContent = formatDisplayPath(s.last_path || '—');
     pTd.title = s.last_path || '';
     tr.appendChild(pTd);
 
@@ -1637,8 +1766,20 @@ const tabs = [...document.querySelectorAll('[role="tab"]')];
 const panels = {
   overview: document.getElementById('panelOverview'),
   sources: document.getElementById('panelSources'),
-  sessions: document.getElementById('panelSessions'),
 };
+
+function setTrackingView(mode) {
+  trackingView = mode === 'sessions' ? 'sessions' : 'ips';
+  const ipView = document.getElementById('subViewIps');
+  const sessView = document.getElementById('subViewSessions');
+  if (ipView) ipView.hidden = trackingView !== 'ips';
+  if (sessView) sessView.hidden = trackingView !== 'sessions';
+  document.getElementById('viewModeIpsBtn')?.classList.toggle('active', trackingView === 'ips');
+  document.getElementById('viewModeSessionsBtn')?.classList.toggle('active', trackingView === 'sessions');
+}
+
+document.getElementById('viewModeIpsBtn')?.addEventListener('click', () => setTrackingView('ips'));
+document.getElementById('viewModeSessionsBtn')?.addEventListener('click', () => setTrackingView('sessions'));
 
 function selectTab(targetTab) {
   const name = targetTab.getAttribute('data-tab');

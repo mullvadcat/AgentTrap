@@ -658,4 +658,17 @@ test('Overview: hybrid global_topology includes deep explorers, risk_feed dedupl
   }
   const indexHtml = await fs.readFile(path.join(ROOT, 'src', 'ui', 'index.html'), 'utf8');
   assert.doesNotMatch(indexHtml, /\sstyle=/i);
+
+  // Merged Source Tracking view & Forensic Drawer embedded topology checks
+  assert.match(indexHtml, /id="tabOverview"/);
+  assert.match(indexHtml, /id="tabSources"/);
+  assert.doesNotMatch(indexHtml, /id="tabSessions"/);
+  assert.match(indexHtml, /id="viewModeIpsBtn"/);
+  assert.match(indexHtml, /id="viewModeSessionsBtn"/);
+  assert.match(indexHtml, /id="subViewIps"/);
+  assert.match(indexHtml, /id="subViewSessions"/);
+  const appJs = await fs.readFile(path.join(ROOT, 'src', 'ui', 'app.js'), 'utf8');
+  assert.match(appJs, /drawerMapSvg/);
+  assert.match(appJs, /setTrackingView/);
+  assert.match(appJs, /secLinkedSessions/);
 });
