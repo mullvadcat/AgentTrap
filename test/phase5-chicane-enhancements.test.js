@@ -346,8 +346,75 @@ test('Phase 5B: gen-lures generates deterministic clean lures, attack-chain sim 
   assert.match(html, /id="intelFormatSelect"/);
   assert.match(html, /id="exportIntelBtn"/);
   assert.doesNotMatch(html, /\sstyle=/i);
-  for (const f of ['app.js', 'map.js', 'login.js']) {
+  for (const f of ['app.js', 'map.js', 'login.js', 'sw.js']) {
     const src = await fs.readFile(path.join(ROOT, 'src', 'ui', f), 'utf8');
     assert.doesNotMatch(src, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+  }
+});
+
+test('PWA & Cloudflare Access: DASH_ALLOWED_HOSTS allowlist, CF-Visitor secure cookie, manifest, sw.js, PNG icons, and mobile CSP', async () => {
+  const { isAllowedHost, isOriginAllowed, createAccessManager } = await import('../src/access.js');
+
+  const cfg = loadConfig({ DASH_ALLOWED_HOSTS: 'dash.example.test, ops-admin.example.com:8443' });
+  assert.deepEqual(cfg.dashAllowedHosts, ['dash.example.test', 'ops-admin.example.com:8443']);
+  assert.throws(() => loadConfig({ DASH_ALLOWED_HOSTS: 'https://bad.example.com/path' }));
+
+  assert.equal(isAllowedHost('127.0.0.1:9091', cfg.dashAllowedHosts), true);
+  assert.equal(isAllowedHost('dash.example.test', cfg.dashAllowedHosts), true);
+  assert.equal(isAllowedHost('evil.example.com', cfg.dashAllowedHosts), false);
+  assert.equal(isOriginAllowed('https://dash.example.test', 'dash.example.test', cfg.dashAllowedHosts), true);
+  assert.equal(isOriginAllowed('https://evil.example.com', 'dash.example.test', cfg.dashAllowedHosts), false);
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agenttrap-pwa-'));
+  const clock = createFixedClock('2027-01-15T12:00:00.000Z');
+  const layout = await initDataLayout(tmp, { clock, profile: 'freight' });
+  await initOrRotateDashboardToken(layout.paths.private);
+  const access = createAccessManager({ privateDir: layout.paths.private, secret: layout.secret, secureCookieMode: 'auto', clock });
+  assert.equal(access.isSecureCookie({ headers: { 'cf-visitor': '{"scheme":"https"}' } }), true);
+  assert.equal(access.isSecureCookie({ headers: {} }), false);
+
+  const server = await createDashboardServer({
+    config: cfg,
+    manifest: layout.manifest,
+    secret: layout.secret,
+    privateDir: layout.paths.private,
+    clock,
+    bindHost: '127.0.0.1',
+    listenPort: 0,
+  });
+
+  try {
+    const port = server.address().port;
+    const manRes = await httpReq(port, 'GET', '/manifest.webmanifest', { Host: 'dash.example.test' });
+    assert.equal(manRes.status, 200);
+    assert.match(String(manRes.headers['content-type'] || ''), /application\/manifest\+json/);
+    assert.match(String(manRes.headers['content-security-policy'] || ''), /manifest-src 'self'/);
+    assert.match(String(manRes.headers['content-security-policy'] || ''), /worker-src 'self'/);
+    const manJson = JSON.parse(manRes.body);
+    assert.equal(manJson.display, 'standalone');
+    assert.equal(manJson.icons.length, 2);
+
+    const swRes = await httpReq(port, 'GET', '/sw.js', { Host: 'dash.example.test' });
+    assert.equal(swRes.status, 200);
+    assert.equal(swRes.headers['service-worker-allowed'], '/');
+    assert.match(swRes.body, /startsWith\('\/static\/'\)/);
+
+    const iconCheck = (p) =>
+      new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port, path: p, headers: { Host: 'dash.example.test' } }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, ct: res.headers['content-type'], buf: Buffer.concat(chunks) }));
+        }).on('error', reject);
+      });
+    for (const ic of ['/static/icon-192.png', '/static/icon-512.png']) {
+      const r = await iconCheck(ic);
+      assert.equal(r.status, 200);
+      assert.equal(r.ct, 'image/png');
+      assert.deepEqual([...r.buf.subarray(0, 4)], [137, 80, 78, 71]);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmp, { recursive: true, force: true });
   }
 });

@@ -127,6 +127,23 @@ function readTrustedProxyIps(env) {
   return items.length > 0 ? Object.freeze(items) : null;
 }
 
+const DASH_HOST_RE = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
+
+function readDashAllowedHosts(env) {
+  const raw = env.DASH_ALLOWED_HOSTS;
+  if (raw === undefined || raw === '') return Object.freeze([]);
+  const out = [];
+  for (const part of String(raw).split(',')) {
+    const val = part.trim().toLowerCase();
+    if (!val) continue;
+    if (!DASH_HOST_RE.test(val)) {
+      throw new RangeError(`Invalid DASH_ALLOWED_HOSTS entry: "${val}" (expected hostname or hostname:port)`);
+    }
+    if (!out.includes(val)) out.push(val);
+  }
+  return Object.freeze(out);
+}
+
 export function loadConfig(env = process.env) {
   const trustProxy = readBool(env, 'TRUST_PROXY', false);
   const edgeSecret = env.TRAP_EDGE_SECRET === undefined ? '' : String(env.TRAP_EDGE_SECRET);
@@ -154,6 +171,7 @@ export function loadConfig(env = process.env) {
     trapPort: readInt(env, 'TRAP_PORT', 8080, 1, 65535),
     dashPort: readInt(env, 'DASH_PORT', 9091, 1, 65535),
     dashBind,
+    dashAllowedHosts: readDashAllowedHosts(env),
     dashLang,
     dashSecureCookie: readEnum(env, 'DASH_SECURE_COOKIE', 'auto', SECURE_COOKIE_MODES),
     geoipDbPath,

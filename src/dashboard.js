@@ -20,11 +20,13 @@ const STATIC_FILES = Object.freeze({
   'login.js': 'application/javascript; charset=utf-8',
   'map.js': 'application/javascript; charset=utf-8',
   'styles.css': 'text/css; charset=utf-8',
+  'icon-192.png': 'image/png',
+  'icon-512.png': 'image/png',
 });
 
 const SECURITY_HEADERS = Object.freeze({
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
@@ -152,6 +154,8 @@ export async function createDashboardServer({
   });
   const loginTpl = await fsp.readFile(resolveWithin(UI_DIR, 'login.html'), 'utf8');
   const indexTpl = await fsp.readFile(resolveWithin(UI_DIR, 'index.html'), 'utf8');
+  const manifestBuf = await fsp.readFile(resolveWithin(UI_DIR, 'manifest.webmanifest'));
+  const swBuf = await fsp.readFile(resolveWithin(UI_DIR, 'sw.js'));
   const staticCache = new Map();
   for (const filename of Object.keys(STATIC_FILES)) {
     staticCache.set(filename, await fsp.readFile(resolveWithin(UI_DIR, filename)));
@@ -215,8 +219,8 @@ export async function createDashboardServer({
         return;
       }
 
-      // Strict DNS rebinding protection via Host allowlist
-      if (!isAllowedHost(req.headers.host)) {
+      // Strict DNS rebinding protection via Host allowlist (loopback + optional DASH_ALLOWED_HOSTS)
+      if (!isAllowedHost(req.headers.host, config.dashAllowedHosts)) {
         sendJson(res, 403, { error: 'invalid_host' });
         return;
       }
@@ -230,6 +234,27 @@ export async function createDashboardServer({
       });
       const nowMs = clock.now();
       const clientIp = String(req.socket?.remoteAddress || '127.0.0.1');
+
+      // PWA manifest & service worker (static shell only; zero auth/API caching)
+      if ((method === 'GET' || method === 'HEAD') && reqPath === '/manifest.webmanifest') {
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/manifest+json; charset=utf-8',
+          'Content-Length': manifestBuf.length,
+        });
+        res.end(method === 'HEAD' ? undefined : manifestBuf);
+        return;
+      }
+      if ((method === 'GET' || method === 'HEAD') && reqPath === '/sw.js') {
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Service-Worker-Allowed': '/',
+          'Content-Length': swBuf.length,
+        });
+        res.end(method === 'HEAD' ? undefined : swBuf);
+        return;
+      }
 
       // Static assets (cached in memory at startup; no auth required for login.js/styles.css)
       if ((method === 'GET' || method === 'HEAD') && reqPath.startsWith('/static/')) {
@@ -258,7 +283,7 @@ export async function createDashboardServer({
 
       // Require Origin + application/json on every POST state-changing endpoint
       if (method === 'POST') {
-        if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
+        if (!isOriginAllowed(req.headers.origin, req.headers.host, config.dashAllowedHosts)) {
           sendJson(res, 403, { error: 'invalid_origin' });
           return;
         }

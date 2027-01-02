@@ -86,6 +86,7 @@ services:
       - TRAP_PORT=8080
       - DASH_PORT=9091
       - DASH_BIND=0.0.0.0
+      - DASH_ALLOWED_HOSTS=${DASH_ALLOWED_HOSTS:-}
       - DASH_LANG=${DASH_LANG:-auto}
       - DASH_SECURE_COOKIE=${DASH_SECURE_COOKIE:-auto}
       - TRUST_PROXY=1

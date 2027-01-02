@@ -1619,6 +1619,185 @@ input[type="password"] {
   .live-clock { display: none; }
 }
 
+/* Mobile App / Android PWA Layout (<= 640px) */
+@media (max-width: 640px) {
+  .topbar {
+    padding: 0.5rem 0.72rem;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .brand-text small { display: none; }
+  .brand-text h1 { font-size: 0.94rem; }
+  .geo-status-pill { display: none; }
+  .actions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.32rem;
+  }
+  .actions .ctrl-btn,
+  .actions .ctrl-select {
+    min-height: 36px;
+    padding: 0.3rem 0.54rem;
+    font-size: 0.74rem;
+  }
+  #autoRefreshSelect {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* Fixed Android-style bottom navigation bar */
+  .deck-tabs {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: 40;
+    height: calc(56px + env(safe-area-inset-bottom));
+    padding: 0 0.5rem env(safe-area-inset-bottom);
+    background: rgba(7, 13, 25, 0.97);
+    border-top: 1px solid var(--border-strong);
+    justify-content: space-around;
+    align-items: stretch;
+    backdrop-filter: blur(10px);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.5);
+  }
+  .tab-btn {
+    flex: 1 1 0;
+    min-height: 48px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.84rem;
+    font-weight: 600;
+  }
+  .tab-btn[aria-selected="true"]::after {
+    inset: 0 18% auto;
+    border-block-end: 0;
+    border-block-start: 2px solid var(--cyan);
+  }
+
+  .deck-shell {
+    padding: 0.65rem 0.65rem 1rem;
+  }
+  .deck-footer {
+    padding: 0.65rem 0.75rem calc(68px + env(safe-area-inset-bottom));
+    font-size: 0.64rem;
+  }
+
+  /* 2-column Hero KPI cards on portrait phone */
+  .hero-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  .kpi-card { padding: 0.62rem 0.72rem; }
+  .kpi-card:last-child { grid-column: 1 / -1; }
+  .kpi-value { font-size: 1.4rem; }
+
+  /* Posture & Topology Stage */
+  .posture-wrap { grid-template-columns: 108px 1fr; gap: 0.55rem; }
+  .posture-svg { width: 108px; height: 108px; }
+  .stage-head {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 0;
+    gap: 0.45rem;
+  }
+  .stage-subbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 0;
+    gap: 0.4rem;
+  }
+  .stage-subbar-right,
+  .map-ip-select {
+    width: 100%;
+    max-width: 100%;
+    height: 34px;
+  }
+  .stage-canvas { min-height: 290px; }
+  .map-svg { min-height: 240px; }
+  .stage-callouts { grid-template-columns: 1fr; }
+
+  /* Source Tracking mobile ergonomics */
+  .intel-export-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .intel-export-group .ctrl-select,
+  .intel-export-group .ctrl-btn {
+    min-height: 36px;
+  }
+  .subview-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .quick-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+    scrollbar-width: none;
+  }
+  .chip-btn {
+    flex: none;
+    min-height: 32px;
+  }
+  .filter-bar {
+    width: 100%;
+  }
+  .ctrl-input {
+    flex: 1 1 160px;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .filter-bar .ctrl-select {
+    min-height: 36px;
+  }
+  .table-wrapper {
+    max-block-size: calc(100vh - 280px);
+  }
+
+  /* Full-screen Forensic Drawer on phone */
+  dialog.forensic-drawer {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border-left: 0;
+  }
+  .dialog-head {
+    padding: 0.78rem 0.85rem;
+    gap: 0.6rem;
+  }
+  .dialog-head .ctrl-btn,
+  .drawer-back-btn,
+  .drawer-copy-btn {
+    min-height: 34px;
+  }
+  .drawer-content {
+    padding: 0.75rem 0.85rem calc(1.2rem + env(safe-area-inset-bottom));
+  }
+  .dialog-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .drawer-map-svg { height: 220px; }
+  .drawer-map-svg.is-compact { height: 140px; }
+  .drawer-session-row {
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+    font-size: 0.68rem;
+  }
+  .drawer-session-row .ev-time { display: none; }
+  .mini-event {
+    grid-template-columns: 40px 34px minmax(0, 1fr) auto;
+    gap: 0.32rem;
+    font-size: 0.68rem;
+  }
+  .mini-event .ev-time { display: none; }
+  .meter-row {
+    grid-template-columns: minmax(76px, 110px) 1fr auto;
+    gap: 0.4rem;
+  }
+}
+
 @container (width < 560px) {
   td, th { padding: 0.42rem 0.5rem; font-size: 0.74rem; }
 }

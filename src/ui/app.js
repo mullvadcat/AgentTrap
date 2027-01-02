@@ -2118,6 +2118,10 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   });
 }
 
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
 applyLang();
 configureAutoRefresh();
 void loadOverview();

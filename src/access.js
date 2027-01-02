@@ -42,12 +42,19 @@ function scryptAsync(password, saltHex, keyLen = 32) {
   });
 }
 
-export function isAllowedHost(hostHeader) {
-  const clean = String(hostHeader || '').trim();
-  return HOST_ALLOW_RE.test(clean);
+export function isAllowedHost(hostHeader, extraAllowedHosts = []) {
+  const clean = String(hostHeader || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (HOST_ALLOW_RE.test(clean)) return true;
+  if (Array.isArray(extraAllowedHosts) && extraAllowedHosts.length > 0) {
+    for (const h of extraAllowedHosts) {
+      if (String(h || '').trim().toLowerCase() === clean) return true;
+    }
+  }
+  return false;
 }
 
-export function isOriginAllowed(originHeader, hostHeader) {
+export function isOriginAllowed(originHeader, hostHeader, extraAllowedHosts = []) {
   if (!originHeader) return false;
   let parsed;
   try {
@@ -55,7 +62,7 @@ export function isOriginAllowed(originHeader, hostHeader) {
   } catch {
     return false;
   }
-  if (!isAllowedHost(parsed.host)) return false;
+  if (!isAllowedHost(parsed.host, extraAllowedHosts)) return false;
   if (hostHeader && parsed.host.toLowerCase() !== String(hostHeader).trim().toLowerCase()) {
     return false;
   }
@@ -148,11 +155,13 @@ export function createAccessManager({ privateDir, secret, secureCookieMode = 'au
 
   function isSecureCookie(req) {
     // TODO(security): SSH port-forwarding often accesses 127.0.0.1 over plain HTTP.
-    // Enable __Host- + Secure automatically over HTTPS (X-Forwarded-Proto: https) or
-    // when DASH_SECURE_COOKIE=1; strictly loopback-only when plain HTTP is used.
+    // Enable __Host- + Secure automatically over HTTPS (X-Forwarded-Proto: https or
+    // Cloudflare CF-Visitor scheme=https) or when DASH_SECURE_COOKIE=1.
     if (secureCookieMode === '1') return true;
     if (secureCookieMode === '0') return false;
-    return String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https';
+    if (String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https') return true;
+    const cfVisitor = String(req?.headers?.['cf-visitor'] || '').toLowerCase();
+    return cfVisitor.includes('"https"');
   }
 
   function sessionCookieName(req) {
