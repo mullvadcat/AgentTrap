@@ -192,6 +192,23 @@ test('dashboard enforces Host, method, CSP, pre-session CSRF, lockout, XSS safet
     assert.equal(det.status, 200);
     const mapRes = await rawReq(port, 'GET', '/api/map/a1b2c3d4', { Host: host, Cookie: sessCookie });
     assert.equal(mapRes.status, 200);
+    const mapJson = JSON.parse(mapRes.body);
+    assert.deepEqual(mapJson.ips, ['203.0.113.9']);
+    assert.ok(mapJson.geo && typeof mapJson.geo === 'object');
+
+    const ipMapUnauth = await rawReq(port, 'GET', '/api/map/ip/203.0.113.9', { Host: host });
+    assert.equal(ipMapUnauth.status, 401);
+    const ipMapOk = await rawReq(port, 'GET', '/api/map/ip/203.0.113.9', { Host: host, Cookie: sessCookie });
+    assert.equal(ipMapOk.status, 200);
+    const ipMapJson = JSON.parse(ipMapOk.body);
+    assert.equal(ipMapJson.ip, '203.0.113.9');
+    assert.equal(ipMapJson.session_count, 1);
+    assert.equal(ipMapJson.visited_hosts, 1);
+    assert.ok(ipMapJson.geo && typeof ipMapJson.geo === 'object');
+    const ipMapMissing = await rawReq(port, 'GET', '/api/map/ip/198.51.100.254', { Host: host, Cookie: sessCookie });
+    assert.equal(ipMapMissing.status, 404);
+    const ipMapBad = await rawReq(port, 'GET', '/api/map/ip/bad!ip', { Host: host, Cookie: sessCookie });
+    assert.equal(ipMapBad.status, 400);
     const learned = await rawReq(port, 'GET', '/api/learned', { Host: host, Cookie: sessCookie });
     assert.equal(learned.status, 200);
 

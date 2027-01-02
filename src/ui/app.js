@@ -100,9 +100,13 @@ const TEXT = {
     trendHeading: 'Activity Trend',
     feedHeading: 'High-Risk Feed',
     mapHeading: 'Global Source Topology',
+    mapIpHeading: 'IP History Topology',
     mapSessionHeading: 'Session Host Graph',
     mapGlobal: 'Topology',
+    mapIp: 'IP History',
     mapSession: 'Session Graph',
+    viewIpTopoBtn: 'View IP Topology',
+    colLastSeen: 'Last Seen',
     topSourceLabel: 'Top Source IP',
     topPathLabel: 'Top Probed Path',
     legLow: 'Low (<40)',
@@ -223,9 +227,13 @@ const TEXT = {
     trendHeading: '请求趋势',
     feedHeading: '高危事件流',
     mapHeading: '来源 IP 与虚拟主机拓扑',
+    mapIpHeading: 'IP 历史探索拓扑',
     mapSessionHeading: '单会话探索拓扑',
     mapGlobal: '全局拓扑',
+    mapIp: 'IP 历史拓扑',
     mapSession: '会话拓扑',
+    viewIpTopoBtn: '查看历史拓扑',
+    colLastSeen: '最近时间',
     topSourceLabel: '最高频来源 IP',
     topPathLabel: '最高频探测路径',
     legLow: '低危 (<40)',
@@ -334,6 +342,8 @@ let lastOverview = null;
 let lastLearned = [];
 let mapMode = 'global';
 let activeMapSession = null;
+let activeMapIp = null;
+let activeMapIpData = null;
 let refreshTimer = null;
 
 const tableState = {
@@ -354,6 +364,27 @@ function fmtTime(ts) {
   const d = new Date(Number(ts) || 0);
   if (Number.isNaN(d.getTime())) return '—';
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+function fmtDateTime(ts, { full = false } = {}) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const d = new Date(n);
+  if (Number.isNaN(d.getTime())) return '—';
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  return full ? `${d.getFullYear()}-${mo}-${da} ${time}` : `${mo}-${da} ${time}`;
+}
+
+function makeTimeCell(ts) {
+  const td = document.createElement('td');
+  td.className = 'cell-time';
+  td.textContent = fmtDateTime(ts);
+  if (Number.isFinite(Number(ts)) && Number(ts) > 0) {
+    td.title = fmtDateTime(ts, { full: true });
+  }
+  return td;
 }
 
 function geoLabelFor(geo) {
@@ -604,6 +635,20 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
   const hintPill = makeModelHintPill(item);
   if (hintPill) badges.appendChild(hintPill);
   badges.appendChild(makeRiskBadge(item?.max_risk ?? 0, (item?.blocked_hits || 0) > 0 && (item?.max_risk || 0) >= 70));
+  const topoTargetIp = item?.ip || (Array.isArray(item?.ips) && item.ips[0]) || '';
+  if (topoTargetIp) {
+    const topoBtn = document.createElement('button');
+    topoBtn.type = 'button';
+    topoBtn.className = 'drawer-topo-btn';
+    topoBtn.textContent = dict.viewIpTopoBtn;
+    topoBtn.addEventListener('click', () => {
+      if (dlg.open) dlg.close();
+      const ovTab = document.getElementById('tabOverview');
+      if (ovTab) selectTab(ovTab);
+      void openIpTopology(topoTargetIp);
+    });
+    badges.appendChild(topoBtn);
+  }
 
   // Summary KPI grid
   const sumBox = document.getElementById('dialogSummary');
@@ -784,9 +829,63 @@ async function openSession(sid) {
   if (mapRes.ok) {
     activeMapSession = await mapRes.json();
     if (mapMode === 'session') {
-      renderHostMap(document.getElementById('mapSvg'), activeMapSession);
+      renderMap();
     }
   }
+}
+
+function getRankedTopoIps() {
+  const list = Array.isArray(lastOverview?.sources_top) ? [...lastOverview.sources_top] : [];
+  return list.sort(
+    (a, b) =>
+      (b.visited_hosts ?? b.hosts_count ?? 0) - (a.visited_hosts ?? a.hosts_count ?? 0) ||
+      (b.requests || 0) - (a.requests || 0) ||
+      (b.max_risk || 0) - (a.max_risk || 0),
+  );
+}
+
+function syncMapIpSelect() {
+  const sel = document.getElementById('mapIpSelect');
+  if (!sel) return;
+  const ranked = getRankedTopoIps().slice(0, 30);
+  sel.replaceChildren();
+  const isZh = currentLang === 'zh-CN';
+  for (const s of ranked) {
+    const opt = document.createElement('option');
+    opt.value = s.ip;
+    const hCount = s.visited_hosts ?? s.hosts_count ?? 1;
+    const flag = s.geo?.flag ? `${s.geo.flag} ` : '';
+    opt.textContent = isZh
+      ? `${flag}${s.ip} (${hCount} 主机 · ${s.requests} 次)`
+      : `${flag}${s.ip} (${hCount} hosts · ${s.requests} req)`;
+    sel.appendChild(opt);
+  }
+  if (activeMapIp && !ranked.some((s) => s.ip === activeMapIp)) {
+    const custom = document.createElement('option');
+    custom.value = activeMapIp;
+    custom.textContent = activeMapIp;
+    sel.prepend(custom);
+  }
+  if (activeMapIp) sel.value = activeMapIp;
+}
+
+async function openIpTopology(ip) {
+  if (!ip) return;
+  activeMapIp = ip;
+  mapMode = 'ip';
+  syncMapIpSelect();
+  const res = await fetch(`/api/map/ip/${encodeURIComponent(ip)}`);
+  if (res.status === 401) {
+    window.location.href = '/login';
+    return;
+  }
+  if (res.ok) {
+    activeMapIpData = await res.json();
+  } else {
+    activeMapIpData = null;
+  }
+  renderMap();
+  document.getElementById('mapSvg')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function updateSortHeaders(tableName) {
@@ -852,6 +951,8 @@ function renderSourcesTable() {
     const rTd = document.createElement('td');
     rTd.appendChild(makeRiskBadge(s.max_risk ?? 0, s.blocked_hits > 0 && s.max_risk >= 70));
     tr.appendChild(rTd);
+
+    tr.appendChild(makeTimeCell(s.last_seen));
 
     const pTd = document.createElement('td');
     pTd.className = 'cell-path';
@@ -935,6 +1036,8 @@ function renderSessionsTable() {
     rTd.appendChild(makeRiskBadge(s.max_risk ?? 0));
     tr.appendChild(rTd);
 
+    tr.appendChild(makeTimeCell(s.last_seen));
+
     const actTd = document.createElement('td');
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -947,17 +1050,75 @@ function renderSessionsTable() {
   }
 }
 
+function appendMetaChip(container, text, cls = '') {
+  const chip = document.createElement('span');
+  chip.className = cls ? `meta-chip ${cls}` : 'meta-chip';
+  chip.textContent = text;
+  container.appendChild(chip);
+}
+
+function renderMapMeta() {
+  const metaEl = document.getElementById('mapStageMeta');
+  if (!metaEl) return;
+  metaEl.replaceChildren();
+  const isZh = currentLang === 'zh-CN';
+
+  if (mapMode === 'session') {
+    const m = activeMapSession;
+    if (!m) return;
+    const primaryIp = Array.isArray(m.ips) && m.ips[0] ? m.ips[0] : '—';
+    const geoText = m.geo ? `${m.geo.flag || '🌐'} ${geoLabelFor(m.geo)}` : '';
+    appendMetaChip(metaEl, `IP ${primaryIp}`, 'meta-chip-cyan');
+    if (geoText) appendMetaChip(metaEl, geoText);
+    if (m.sid) appendMetaChip(metaEl, `SID ${m.sid}`);
+    appendMetaChip(metaEl, isZh ? `${m.max_depth ?? 0} 跳` : `${m.max_depth ?? 0} hop`);
+    if (m.last_seen) appendMetaChip(metaEl, fmtDateTime(m.last_seen));
+    return;
+  }
+
+  if (mapMode === 'ip') {
+    const m = activeMapIpData;
+    if (!m) return;
+    const geoText = m.geo ? `${m.geo.flag || '🌐'} ${geoLabelFor(m.geo)}` : '';
+    appendMetaChip(metaEl, `IP ${m.ip}`, 'meta-chip-cyan');
+    if (geoText) appendMetaChip(metaEl, geoText);
+    appendMetaChip(metaEl, isZh ? `${m.session_count || 0} 会话` : `${m.session_count || 0} sess`);
+    appendMetaChip(metaEl, isZh ? `${m.visited_hosts || 0} 台已访主机` : `${m.visited_hosts || 0} hosts`);
+    appendMetaChip(metaEl, isZh ? `${m.max_depth ?? 0} 跳` : `${m.max_depth ?? 0} hop`);
+    return;
+  }
+
+  const obs = lastOverview?.observed || {};
+  appendMetaChip(
+    metaEl,
+    isZh
+      ? `活跃 ${fmtNum(obs.unique_ips || 0)} IP · 去重 ${fmtNum(obs.distinct_hosts || 0)} 主机`
+      : `${fmtNum(obs.unique_ips || 0)} IPs · ${fmtNum(obs.distinct_hosts || 0)} hosts`,
+  );
+}
+
 function renderMap() {
   const dict = tDict();
   const svgEl = document.getElementById('mapSvg');
   const titleEl = document.getElementById('mapStageTitle');
+  const ipSel = document.getElementById('mapIpSelect');
   document.getElementById('mapGlobalBtn')?.classList.toggle('active', mapMode === 'global');
+  document.getElementById('mapIpBtn')?.classList.toggle('active', mapMode === 'ip');
   document.getElementById('mapSessionBtn')?.classList.toggle('active', mapMode === 'session');
-  if (titleEl) {
-    titleEl.textContent = mapMode === 'session' ? dict.mapSessionHeading : dict.mapHeading;
+  if (ipSel) {
+    ipSel.hidden = mapMode !== 'ip';
+    if (mapMode === 'ip') syncMapIpSelect();
   }
+  if (titleEl) {
+    if (mapMode === 'session') titleEl.textContent = dict.mapSessionHeading;
+    else if (mapMode === 'ip') titleEl.textContent = dict.mapIpHeading;
+    else titleEl.textContent = dict.mapHeading;
+  }
+  renderMapMeta();
   if (mapMode === 'session') {
     renderHostMap(svgEl, activeMapSession || { nodes: [], edges: [] });
+  } else if (mapMode === 'ip') {
+    renderHostMap(svgEl, activeMapIpData || { nodes: [], edges: [] });
   } else {
     renderGlobalTopology(svgEl, lastOverview?.global_topology || {}, {
       onSelectIp: (ip) => void openSource(ip),
@@ -1274,6 +1435,10 @@ async function loadOverview() {
     const mapRes = await fetch(`/api/map/${encodeURIComponent(rows[0].sid)}`);
     if (mapRes.ok) activeMapSession = await mapRes.json();
   }
+  if (mapMode === 'ip' && activeMapIp) {
+    const ipMapRes = await fetch(`/api/map/ip/${encodeURIComponent(activeMapIp)}`);
+    if (ipMapRes.ok) activeMapIpData = await ipMapRes.json();
+  }
   renderOverview(data);
 }
 
@@ -1315,6 +1480,20 @@ tabs.forEach((tab, idx) => {
 document.getElementById('mapGlobalBtn')?.addEventListener('click', () => {
   mapMode = 'global';
   renderMap();
+});
+document.getElementById('mapIpBtn')?.addEventListener('click', () => {
+  mapMode = 'ip';
+  const ranked = getRankedTopoIps();
+  const target = activeMapIp || ranked[0]?.ip;
+  if (target) {
+    void openIpTopology(target);
+  } else {
+    renderMap();
+  }
+});
+document.getElementById('mapIpSelect')?.addEventListener('change', (ev) => {
+  const nextIp = ev.target?.value;
+  if (nextIp) void openIpTopology(nextIp);
 });
 document.getElementById('mapSessionBtn')?.addEventListener('click', () => {
   mapMode = 'session';

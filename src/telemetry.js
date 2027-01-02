@@ -734,6 +734,17 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       techniques: [...src.techniques],
       top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
       hosts_count: src.hosts.size,
+      visited_hosts: (() => {
+        const visited = new Set();
+        for (const sid of src.sids) {
+          const s = sessions.get(sid);
+          if (!s) continue;
+          for (const [host, meta] of s.hosts.entries()) {
+            if (meta.visited) visited.add(host);
+          }
+        }
+        return visited.size > 0 ? visited.size : src.hosts.size;
+      })(),
       protocols: { ...src.protocols },
       estimated: estimateTheoreticalCost(src.baitFollowTurns),
     }));
@@ -917,13 +928,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     };
   }
 
-  function getMap(sid) {
-    const s = sessions.get(sid);
-    if (!s) return null;
-
-    const allHosts = [...s.hosts.entries()];
-    const edgeList = [...s.hostEdges.values()]
-      .filter((e) => s.hosts.has(e.from) && s.hosts.has(e.to));
+  function buildLayeredMap(hostsMap, edgeList) {
+    const allHosts = [...hostsMap.entries()];
+    const validEdges = edgeList.filter((e) => hostsMap.has(e.from) && hostsMap.has(e.to));
 
     // Build adjacency list & in-degree counts (reveal edges ordered before nav edges)
     const adj = new Map();
@@ -932,7 +939,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       adj.set(host, []);
       inDegree.set(host, 0);
     }
-    const orderedEdges = [...edgeList].sort((a, b) => {
+    const orderedEdges = [...validEdges].sort((a, b) => {
       if (a.type !== b.type) return a.type === 'reveal' ? -1 : 1;
       return a.firstTs - b.firstTs;
     });
@@ -985,7 +992,6 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     });
 
     return {
-      sid,
       root,
       max_depth: maxDepth,
       nodes,
@@ -996,6 +1002,120 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         count: e.count,
         first_ts: e.firstTs,
       })),
+    };
+  }
+
+  function getMap(sid) {
+    const s = sessions.get(sid);
+    if (!s) return null;
+    const graph = buildLayeredMap(s.hosts, [...s.hostEdges.values()]);
+    return {
+      sid,
+      ips: [...s.ips],
+      requests: s.requests,
+      last_seen: s.lastSeen,
+      ...graph,
+    };
+  }
+
+  function getIpMap(ip) {
+    const cleanIp = String(ip || '').trim();
+    const src = sources.get(cleanIp);
+    if (!src) return null;
+
+    const mergedHosts = new Map();
+    const mergedEdges = new Map();
+    const memberSessions = [];
+
+    for (const sid of src.sids) {
+      const s = sessions.get(sid);
+      if (!s) continue;
+      memberSessions.push(s);
+      for (const [host, meta] of s.hosts.entries()) {
+        const cur = mergedHosts.get(host);
+        if (!cur) {
+          mergedHosts.set(host, {
+            visited: Boolean(meta.visited),
+            count: meta.count || 0,
+            firstTs: meta.firstTs || s.firstSeen,
+          });
+        } else {
+          cur.visited = cur.visited || Boolean(meta.visited);
+          cur.count += meta.count || 0;
+          if ((meta.firstTs || s.firstSeen) < cur.firstTs) {
+            cur.firstTs = meta.firstTs || s.firstSeen;
+          }
+        }
+      }
+      for (const e of s.hostEdges.values()) {
+        const key = `${e.from}->${e.to}`;
+        const cur = mergedEdges.get(key);
+        if (!cur) {
+          mergedEdges.set(key, {
+            from: e.from,
+            to: e.to,
+            type: e.type,
+            count: e.count || 1,
+            firstTs: e.firstTs || s.firstSeen,
+          });
+        } else {
+          cur.count += e.count || 1;
+          if (e.type === 'reveal') cur.type = 'reveal';
+          if ((e.firstTs || s.firstSeen) < cur.firstTs) {
+            cur.firstTs = e.firstTs || s.firstSeen;
+          }
+        }
+      }
+    }
+
+    // Preserve any historical visited hosts on the source even if older sessions were LRU-evicted
+    for (const [host, hits] of src.hosts.entries()) {
+      if (!mergedHosts.has(host)) {
+        mergedHosts.set(host, { visited: true, count: hits, firstTs: src.firstSeen });
+      }
+    }
+
+    // Connect chronological cross-session host switches (handles cookie-less clients)
+    memberSessions.sort((a, b) => a.firstSeen - b.firstSeen);
+    let prevVisitedHost = null;
+    for (const s of memberSessions) {
+      const visitedInSess = [...s.hosts.entries()]
+        .filter(([, meta]) => meta.visited)
+        .sort((a, b) => a[1].firstTs - b[1].firstTs);
+      for (const [host, meta] of visitedInSess) {
+        if (prevVisitedHost && prevVisitedHost !== host) {
+          const key = `${prevVisitedHost}->${host}`;
+          if (!mergedEdges.has(key)) {
+            mergedEdges.set(key, {
+              from: prevVisitedHost,
+              to: host,
+              type: 'nav',
+              count: 1,
+              firstTs: meta.firstTs || s.firstSeen,
+            });
+          }
+        }
+        prevVisitedHost = host;
+      }
+    }
+
+    const graph = buildLayeredMap(mergedHosts, [...mergedEdges.values()]);
+    let visitedCount = 0;
+    let revealedCount = 0;
+    for (const n of graph.nodes) {
+      if (n.visited) visitedCount += 1;
+      else revealedCount += 1;
+    }
+
+    return {
+      ip: src.ip,
+      session_count: src.sids.size,
+      requests: src.requests,
+      first_seen: src.firstSeen,
+      last_seen: src.lastSeen,
+      visited_hosts: visitedCount,
+      revealed_hosts: revealedCount,
+      ...graph,
     };
   }
 
@@ -1013,6 +1133,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     getSourceDetail,
     getSessionDetail,
     getMap,
+    getIpMap,
     getLearned,
     getEdgesCount: () => edges.length,
     getStats: () => ({

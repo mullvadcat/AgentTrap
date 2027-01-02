@@ -471,6 +471,27 @@ export async function createDashboardServer({
         return;
       }
 
+      if (reqPath.startsWith('/api/map/ip/')) {
+        let rawIp;
+        try {
+          rawIp = decodeURIComponent(reqPath.slice('/api/map/ip/'.length));
+        } catch {
+          sendJson(res, 400, { error: 'invalid_ip' }, authHeaders);
+          return;
+        }
+        if (!/^[0-9a-fA-F:.\-\/]{3,64}$/.test(rawIp)) {
+          sendJson(res, 400, { error: 'invalid_ip' }, authHeaders);
+          return;
+        }
+        const ipMap = telemetry ? telemetry.getIpMap(rawIp) : null;
+        if (!ipMap) {
+          sendJson(res, 404, { error: 'not_found' }, authHeaders);
+          return;
+        }
+        sendJson(res, 200, { ...ipMap, geo: geoip.lookup(ipMap.ip, uiLang) }, authHeaders);
+        return;
+      }
+
       const mapMatch = reqPath.match(/^\/api\/map\/([0-9a-f]{8})$/i);
       if (mapMatch) {
         const mapData = telemetry ? telemetry.getMap(mapMatch[1].toLowerCase()) : null;
@@ -478,7 +499,8 @@ export async function createDashboardServer({
           sendJson(res, 404, { error: 'not_found' }, authHeaders);
           return;
         }
-        sendJson(res, 200, mapData, authHeaders);
+        const geo = Array.isArray(mapData.ips) && mapData.ips[0] ? geoip.lookup(mapData.ips[0], uiLang) : null;
+        sendJson(res, 200, { ...mapData, geo }, authHeaders);
         return;
       }
 

@@ -85,11 +85,18 @@
         <!-- Center Stage -->
         <div class="deck-col deck-center">
           <section class="panel-card stage-card">
-            <div class="panel-head">
-              <h2 id="mapStageTitle" data-i18n="mapHeading">Global Source Topology</h2>
-              <div class="seg-toggle" role="group" aria-label="Map mode">
-                <button type="button" id="mapGlobalBtn" class="seg-btn active" data-i18n="mapGlobal">Topology</button>
-                <button type="button" id="mapSessionBtn" class="seg-btn" data-i18n="mapSession">Session Graph</button>
+            <div class="panel-head panel-head-wrap">
+              <div class="stage-title-wrap">
+                <h2 id="mapStageTitle" data-i18n="mapHeading">Global Source Topology</h2>
+                <div id="mapStageMeta" class="stage-meta"></div>
+              </div>
+              <div class="map-controls">
+                <select id="mapIpSelect" class="ctrl-select map-ip-select" aria-label="Select IP for history topology" hidden></select>
+                <div class="seg-toggle" role="group" aria-label="Map mode">
+                  <button type="button" id="mapGlobalBtn" class="seg-btn active" data-i18n="mapGlobal">Topology</button>
+                  <button type="button" id="mapIpBtn" class="seg-btn" data-i18n="mapIp">IP History</button>
+                  <button type="button" id="mapSessionBtn" class="seg-btn" data-i18n="mapSession">Session Graph</button>
+                </div>
               </div>
             </div>
             <div class="stage-canvas">
@@ -215,6 +222,7 @@
                 <th class="sortable" data-table="sources" data-sort="mcp_calls" data-i18n="colMcp">MCP</th>
                 <th class="sortable" data-table="sources" data-sort="blocked_hits" data-i18n="colBlocked">Blocked</th>
                 <th class="sortable" data-table="sources" data-sort="max_risk" data-i18n="colMaxRisk">Max Risk</th>
+                <th class="sortable" data-table="sources" data-sort="last_seen" data-i18n="colLastSeen">Last Seen</th>
                 <th data-i18n="colLastPath">Last Path</th>
                 <th data-i18n="colInferred">Client Class</th>
                 <th data-i18n="colAction">Detail</th>
@@ -259,6 +267,7 @@
                 <th class="sortable" data-table="sessions" data-sort="mcp_calls" data-i18n="colMcp">MCP</th>
                 <th data-i18n="colInferred">Client Class</th>
                 <th class="sortable" data-table="sessions" data-sort="max_risk" data-i18n="colRisk">Risk</th>
+                <th class="sortable" data-table="sessions" data-sort="last_seen" data-i18n="colLastSeen">Last Seen</th>
                 <th data-i18n="colAction">Detail</th>
               </tr>
             </thead>

@@ -427,3 +427,71 @@ test('Telemetry: getMap computes hop-layered BFS depths and directed reveal/nav 
   assert.ok(m.edges.some((e) => e.from === 'api' && e.to === 'vault' && e.type === 'reveal'));
   assert.ok(m.edges.some((e) => e.from === 'api' && e.to === 'db' && e.type === 'nav'));
 });
+
+test('Telemetry: getIpMap merges multi-session cookie-less visits into BFS history graph', async () => {
+  const telemetry = createTelemetry();
+  telemetry.ingest({
+    ts: 1000,
+    sid: 'ipm00001',
+    ip: '198.51.100.88',
+    host: 'www',
+    method: 'GET',
+    path: '/',
+    status: 200,
+    bytes: 400,
+    reveals: ['api-eu-1', 'mail-eu-1'],
+    observed: { signals: [] },
+  });
+  telemetry.ingest({
+    ts: 2000,
+    sid: 'ipm00002',
+    ip: '198.51.100.88',
+    host: 'api-eu-1',
+    method: 'GET',
+    path: '/v1/accounts',
+    status: 200,
+    bytes: 250,
+    reveals: ['vault-eu-1'],
+    observed: { signals: [] },
+  });
+  telemetry.ingest({
+    ts: 3000,
+    sid: 'ipm00003',
+    ip: '198.51.100.88',
+    host: 'mail-eu-1',
+    method: 'GET',
+    path: '/api/v1/messages',
+    status: 200,
+    bytes: 180,
+    reveals: [],
+    observed: { signals: [] },
+  });
+
+  const ipMap = telemetry.getIpMap('198.51.100.88');
+  assert.equal(ipMap.ip, '198.51.100.88');
+  assert.equal(ipMap.session_count, 3);
+  assert.equal(ipMap.visited_hosts, 3);
+  assert.equal(ipMap.revealed_hosts, 1);
+  assert.equal(ipMap.root, 'www');
+  assert.equal(ipMap.max_depth, 2);
+  const byHost = Object.fromEntries(ipMap.nodes.map((n) => [n.host, n]));
+  assert.equal(byHost.www.depth, 0);
+  assert.equal(byHost['api-eu-1'].depth, 1);
+  assert.equal(byHost['mail-eu-1'].depth, 1);
+  assert.equal(byHost['vault-eu-1'].depth, 2);
+  assert.equal(byHost['vault-eu-1'].visited, false);
+  assert.ok(ipMap.edges.some((e) => e.from === 'www' && e.to === 'api-eu-1' && e.type === 'reveal'));
+  assert.ok(ipMap.edges.some((e) => e.from === 'api-eu-1' && e.to === 'vault-eu-1' && e.type === 'reveal'));
+  assert.ok(ipMap.edges.some((e) => e.from === 'api-eu-1' && e.to === 'mail-eu-1' && e.type === 'nav'));
+
+  const ov = telemetry.getOverview();
+  assert.equal(ov.sources_top[0].visited_hosts, 3);
+
+  const html = await fs.readFile(path.join(ROOT, 'src/ui/index.html'), 'utf8');
+  const appJs = await fs.readFile(path.join(ROOT, 'src/ui/app.js'), 'utf8');
+  assert.match(html, /id="mapIpBtn"/);
+  assert.match(html, /id="mapIpSelect"/);
+  assert.match(html, /id="mapStageMeta"/);
+  assert.match(html, /data-sort="last_seen"/);
+  assert.doesNotMatch(appJs, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+});

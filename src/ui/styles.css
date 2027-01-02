@@ -745,8 +745,68 @@ body.soc-body {
   font-size: 0.72rem;
   padding: 0.25rem 0.62rem;
   cursor: pointer;
+  white-space: nowrap;
 }
 .seg-btn.active { background: var(--cyan-dim); color: var(--cyan); font-weight: 600; }
+
+.stage-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+.stage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  color: var(--muted);
+  min-height: 1.05rem;
+}
+.stage-meta .meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.08rem 0.42rem;
+  border-radius: 4px;
+  background: rgba(15, 26, 47, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  color: var(--text);
+}
+.stage-meta .meta-chip-cyan {
+  color: #67e8f9;
+  border-color: rgba(34, 211, 238, 0.42);
+}
+.map-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.map-ip-select {
+  max-width: 230px;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  padding: 0.24rem 0.45rem;
+}
+td.cell-time {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.drawer-topo-btn {
+  padding: 0.16rem 0.5rem;
+  font-size: 0.7rem;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  border-radius: 4px;
+  background: var(--cyan-dim);
+  color: #67e8f9;
+  cursor: pointer;
+}
+.drawer-topo-btn:hover { background: rgba(34, 211, 238, 0.28); }
 
 .legend-row {
   display: flex;
