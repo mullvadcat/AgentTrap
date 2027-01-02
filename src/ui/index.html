@@ -148,6 +148,8 @@
             <div class="meter-list" id="funnelList"></div>
             <div class="funnel-divider" data-i18n="enforcementDivider">ENFORCEMENT</div>
             <div class="meter-list" id="funnelEnforcement"></div>
+            <div class="funnel-divider funnel-divider-ai" data-i18n="aiProfileDivider">AI PROFILE</div>
+            <div class="ai-summary-strip" id="aiSummaryStrip"></div>
           </section>
         </div>
       </div>
@@ -157,7 +159,10 @@
         <section class="panel-card">
           <div class="panel-head">
             <h2 data-i18n="learnedHeading">Top Probed Paths</h2>
-            <span class="panel-tag">PATHS</span>
+            <div class="seg-toggle" role="group" aria-label="Path filter">
+              <button type="button" id="pathsAllBtn" class="seg-btn active" data-i18n="pathsAll">All</button>
+              <button type="button" id="pathsSignalBtn" class="seg-btn" data-i18n="pathsSignal">AI &amp; Biz</button>
+            </div>
           </div>
           <div class="meter-list" id="topPathsBars"></div>
           <details class="compact-details">

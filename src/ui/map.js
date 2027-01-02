@@ -69,7 +69,7 @@ export function renderTrendChart(svgEl, buckets) {
   const w = 320;
   const h = 150;
   const padL = 28;
-  const padR = 10;
+  const padR = 18;
   const padT = 14;
   const padB = 26;
   const pw = w - padL - padR;
@@ -143,9 +143,13 @@ export function renderTrendChart(svgEl, buckets) {
     }
 
     const labelEvery = Math.max(1, Math.ceil(list.length / 5));
-    if (i % labelEvery === 0 || i === list.length - 1) {
+    const isLast = i === list.length - 1;
+    const isFirst = i === 0;
+    const farFromLast = list.length - 1 - i >= Math.ceil(labelEvery * 0.5);
+    if (isLast || (list.length > 1 && isFirst) || (i % labelEvery === 0 && !isLast && farFromLast)) {
+      const anchor = list.length > 1 && isLast ? 'end' : list.length > 1 && isFirst ? 'start' : 'middle';
       svgEl.appendChild(el('text', {
-        x: toX(i).toFixed(1), y: h - 8, 'text-anchor': 'middle', fill: '#64748b',
+        x: toX(i).toFixed(1), y: h - 8, 'text-anchor': anchor, fill: '#64748b',
         'font-size': 8.5, 'font-family': 'ui-monospace, monospace',
       }, hm));
     }
@@ -246,7 +250,7 @@ export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}
   }
   hosts.forEach((ho) => {
     const hp = hostPos.get(ho.host);
-    const meta = hostAgg.get(ho.host) || { count: ho.hits || 1, risk: 0 };
+    const meta = hostAgg.get(ho.host) || { count: ho.hits || 1, risk: ho.max_risk || 0 };
     const col = riskColor(meta.risk);
     const sw = 1 + Math.min(2.4, (meta.count / maxEdge) * 2.2);
     const d = `M${cx + 34},${cy} Q${Math.round((cx + hp.x) / 2)},${hp.y} ${hp.x},${hp.y}`;
@@ -261,7 +265,8 @@ export function renderGlobalTopology(svgEl, topology, { onSelectIp = null } = {}
     const g = el('g', { class: onSelectIp ? 'topo-node-clickable' : 'topo-node' });
     const flag = s.geo?.flag ? `${s.geo.flag} ` : '';
     const geoLabel = s.geo?.label || s.geo?.label_en || '';
-    const tip = `${s.ip}${geoLabel ? ` (${geoLabel})` : ''} · ${s.requests || 0} req · Risk ${p.risk}`;
+    const hostsNote = (s.visited_hosts || 0) > 1 ? ` · ${s.visited_hosts} hosts` : '';
+    const tip = `${s.ip}${geoLabel ? ` (${geoLabel})` : ''} · ${s.requests || 0} req${hostsNote} · Risk ${p.risk}`;
     g.appendChild(el('title', {}, tip));
 
     g.appendChild(el('rect', {

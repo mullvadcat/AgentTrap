@@ -693,11 +693,27 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         multiIpSoloSessions += 1;
       }
     }
+    const getVisitedHostsCount = (src) => {
+      const visited = new Set();
+      for (const sid of src.sids) {
+        const s = sessions.get(sid);
+        if (!s) continue;
+        for (const [host, meta] of s.hosts.entries()) {
+          if (meta.visited) visited.add(host);
+        }
+      }
+      return visited.size > 0 ? visited.size : src.hosts.size;
+    };
+
     let estTurns = 0;
     let estTokens = 0;
     let estLowUsd = 0;
     let estHighUsd = 0;
     let estActiveIps = 0;
+    let aiIps = 0;
+    let alignedIps = 0;
+    let uncensoredIps = 0;
+    const productCounts = new Map();
     for (const src of sources.values()) {
       if (src.baitFollowTurns > 0) {
         const e = estimateTheoreticalCost(src.baitFollowTurns);
@@ -707,12 +723,30 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         estHighUsd += e.high_usd;
         estActiveIps += 1;
       }
+      if (src.cognitiveProfile === 'aligned_agent') alignedIps += 1;
+      if (src.cognitiveProfile === 'uncensored_or_weak_alignment') uncensoredIps += 1;
+      if (
+        src.lastInferred ||
+        src.mcpCalls > 0 ||
+        (src.cognitiveProfile && src.cognitiveProfile !== 'unknown') ||
+        src.modelFamilyHint?.family
+      ) {
+        aiIps += 1;
+      }
+      if (src.lastInferred) {
+        const pKey = src.lastInferred.client_key || src.lastInferred.client_type || 'automation_or_agent';
+        productCounts.set(pKey, (productCounts.get(pKey) || 0) + 1);
+      }
     }
     const writerStats = eventWriter ? eventWriter.getStats() : null;
     const alertStats = alerter ? alerter.getStats() : null;
 
     const sortedSources = [...sources.values()]
       .sort((a, b) => b.requests - a.requests || b.maxRisk - a.maxRisk || b.lastSeen - a.lastSeen);
+    const visitedHostsMap = new Map();
+    for (const src of sortedSources) {
+      visitedHostsMap.set(src.ip, getVisitedHostsCount(src));
+    }
     const sourcesTop = sortedSources.slice(0, 50).map((src) => ({
       ip: src.ip,
       requests: src.requests,
@@ -734,17 +768,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       techniques: [...src.techniques],
       top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
       hosts_count: src.hosts.size,
-      visited_hosts: (() => {
-        const visited = new Set();
-        for (const sid of src.sids) {
-          const s = sessions.get(sid);
-          if (!s) continue;
-          for (const [host, meta] of s.hosts.entries()) {
-            if (meta.visited) visited.add(host);
-          }
-        }
-        return visited.size > 0 ? visited.size : src.hosts.size;
-      })(),
+      visited_hosts: visitedHostsMap.get(src.ip) || src.hosts.size,
       protocols: { ...src.protocols },
       estimated: estimateTheoreticalCost(src.baitFollowTurns),
     }));
@@ -763,30 +787,80 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     const timelineArr = mapTimeline(timeline, 24);
     const timeline5mArr = mapTimeline(timeline5m, 24);
 
-    // Build global Source IP -> Host topology graph (bounded top nodes & edges)
-    const topoSources = sortedSources.slice(0, 10).map((src) => ({
+    // Build global Source IP -> Host topology graph (hybrid: Top 5 by volume + up to 3 deepest explorers)
+    const selectedTopoSources = [];
+    const selectedIps = new Set();
+    for (const src of sortedSources.slice(0, 5)) {
+      selectedTopoSources.push(src);
+      selectedIps.add(src.ip);
+    }
+    const deepestCandidates = [...sortedSources]
+      .filter((src) => (visitedHostsMap.get(src.ip) || 0) > 1 && !selectedIps.has(src.ip))
+      .sort(
+        (a, b) =>
+          (visitedHostsMap.get(b.ip) || 0) - (visitedHostsMap.get(a.ip) || 0) ||
+          b.requests - a.requests ||
+          b.maxRisk - a.maxRisk,
+      );
+    for (const src of deepestCandidates.slice(0, 3)) {
+      selectedTopoSources.push(src);
+      selectedIps.add(src.ip);
+    }
+    for (const src of sortedSources) {
+      if (selectedTopoSources.length >= 8) break;
+      if (selectedIps.has(src.ip)) continue;
+      selectedTopoSources.push(src);
+      selectedIps.add(src.ip);
+    }
+
+    const topoSources = selectedTopoSources.map((src) => ({
       ip: src.ip,
       requests: src.requests,
       max_risk: src.maxRisk,
       sessions: src.sids.size,
+      visited_hosts: visitedHostsMap.get(src.ip) || src.hosts.size,
     }));
+
+    // Aggregate top virtual hosts across ALL sources (not just Top 10 by volume)
     const hostTotals = new Map();
-    const rawEdges = [];
-    for (const src of sortedSources.slice(0, 10)) {
+    const hostMaxRisk = new Map();
+    for (const src of sources.values()) {
       for (const [host, count] of src.hosts.entries()) {
         hostTotals.set(host, (hostTotals.get(host) || 0) + count);
-        rawEdges.push({ ip: src.ip, host, count, max_risk: src.maxRisk });
+        const prevRisk = hostMaxRisk.get(host) || 0;
+        if (src.maxRisk > prevRisk) hostMaxRisk.set(host, src.maxRisk);
       }
     }
     const topoHosts = [...hostTotals.entries()]
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 14)
-      .map(([host, hits]) => ({ host, hits }));
+      .slice(0, 10)
+      .map(([host, hits]) => ({ host, hits, max_risk: hostMaxRisk.get(host) || 0 }));
     const hostSet = new Set(topoHosts.map((h) => h.host));
-    const topoEdges = rawEdges
-      .filter((e) => hostSet.has(e.host))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 24);
+    const rawEdges = [];
+    for (const src of selectedTopoSources) {
+      for (const [host, count] of src.hosts.entries()) {
+        if (!hostSet.has(host)) continue;
+        rawEdges.push({ ip: src.ip, host, count, max_risk: src.maxRisk });
+      }
+    }
+    const topoEdges = rawEdges.sort((a, b) => b.count - a.count).slice(0, 32);
+
+    // Deduplicate/aggregate consecutive and repeated (ip, method, path) high-risk feed entries newest-first
+    const dedupFeed = [];
+    const feedByKey = new Map();
+    for (let i = riskFeed.length - 1; i >= 0; i -= 1) {
+      const item = riskFeed[i];
+      const key = `${item.ip || ''}|${item.method || ''}|${item.path || ''}`;
+      const existing = feedByKey.get(key);
+      if (existing) {
+        existing.count += 1;
+        if ((item.risk || 0) > (existing.risk || 0)) existing.risk = item.risk;
+      } else if (dedupFeed.length < 25) {
+        const entry = { ...item, count: 1 };
+        feedByKey.set(key, entry);
+        dedupFeed.push(entry);
+      }
+    }
 
     return {
       observed: {
@@ -806,6 +880,12 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         dropped_logs: writerStats?.dropped || 0,
         dropped_alerts: alertStats?.dropped || 0,
       },
+      ai_summary: {
+        ai_ips: aiIps,
+        aligned_ips: alignedIps,
+        uncensored_ips: uncensoredIps,
+        top_products: [...productCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
+      },
       estimated: {
         turns: estTurns,
         tokens: estTokens,
@@ -819,7 +899,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       timeline: timelineArr,
       timeline_5m: timeline5mArr,
       funnel: { ...funnel },
-      risk_feed: riskFeed.slice(-25).reverse(),
+      risk_feed: dedupFeed,
       global_topology: {
         sources: topoSources,
         hosts: topoHosts,

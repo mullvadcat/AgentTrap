@@ -103,7 +103,7 @@ const TEXT = {
     mapExploreHeading: 'Explore Topology',
     mapGlobal: 'Global',
     mapExplore: 'Explore',
-    mapGlobalScope: 'TOP 8 IPs · EDGE · HOSTS',
+    mapGlobalScope: 'TOP + DEEP IPs · EDGE · HOSTS',
     mapGroupIps: 'By Source IP (History)',
     mapGroupSessions: 'By Session (Recent)',
     viewIpTopoBtn: 'View IP Topology',
@@ -124,8 +124,13 @@ const TEXT = {
     topSourcesHeading: 'Top Source IPs',
     funnelHeading: 'Interaction Funnel',
     enforcementDivider: 'ENFORCEMENT',
+    aiProfileDivider: 'AI PROFILE',
+    aiNoneYet: 'No AI fingerprints matched yet',
     learnedHeading: 'Top Probed Paths',
+    pathsAll: 'All',
+    pathsSignal: 'AI & Biz',
     showPathTable: 'Show full path table',
+    hostsBadgeUnit: 'hosts',
     hostLoadHeading: 'Runtime & Host Load',
     sourcesViewHeading: 'Aggregated Source IPs',
     sessionsHeading: 'Observed Sessions',
@@ -171,6 +176,7 @@ const TEXT = {
     kMcpSub: 'Surface & tool calls',
     pRatioLabel: 'HIGH RISK',
     pEvents: 'Events',
+    pAiIps: 'AI / Auto IPs',
     pSessions: 'Sessions',
     pHosts: 'Distinct Hosts',
     pLinked: 'Cross-IP',
@@ -235,7 +241,7 @@ const TEXT = {
     mapExploreHeading: '探索拓扑',
     mapGlobal: '全局拓扑',
     mapExplore: '探索拓扑',
-    mapGlobalScope: 'TOP 8 IP · 网关 · 主机',
+    mapGlobalScope: '高频+深度 IP · 网关 · 主机',
     mapGroupIps: '按来源 IP（历史合并）',
     mapGroupSessions: '按单次会话（最近）',
     viewIpTopoBtn: '查看历史拓扑',
@@ -256,8 +262,13 @@ const TEXT = {
     topSourcesHeading: '来源 IP 排行',
     funnelHeading: '交互链路漏斗',
     enforcementDivider: '策略处置 / ENFORCEMENT',
+    aiProfileDivider: 'AI 画像分布 / PROFILE',
+    aiNoneYet: '暂未匹配到 AI 指纹',
     learnedHeading: '高频探测路径',
+    pathsAll: '全部',
+    pathsSignal: 'AI 与业务',
     showPathTable: '展开完整路径明细表',
+    hostsBadgeUnit: '主机',
     hostLoadHeading: '运行负载与协议分布',
     sourcesViewHeading: '来源 IP 聚合统计',
     sessionsHeading: '观测会话明细',
@@ -303,6 +314,7 @@ const TEXT = {
     kMcpSub: '引导面与工具调用',
     pRatioLabel: '高危占比',
     pEvents: '总事件',
+    pAiIps: 'AI / 自动化 IP',
     pSessions: '会话数',
     pHosts: '去重主机',
     pLinked: '跨 IP 关联',
@@ -350,6 +362,7 @@ let currentLang = (document.documentElement.lang || 'en').startsWith('zh') ? 'zh
 let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 let lastOverview = null;
 let lastLearned = [];
+let pathsFilterMode = 'all';
 let mapMode = 'global';
 let exploreTarget = { kind: 'ip', value: '' };
 let activeMapSession = null;
@@ -368,6 +381,24 @@ function tDict() {
 function fmtNum(n) {
   const locale = currentLang === 'zh-CN' ? 'zh-CN' : 'en-US';
   return new Intl.NumberFormat(locale).format(Number(n) || 0);
+}
+
+const SIGNAL_BIZ_PATH_RE =
+  /^\/(AGENTS\.md|CLAUDE\.md|CODEX\.md|\.cursorrules|llms(-full)?\.txt|mcp|graphql|v1\/|api\/|internal\/|handover\/|oauth\/|actuator\/|\.well-known\/|\.env|\.git\/|\.aws\/|\.cursor\/|secrets\.json|firebase\.json|application-production\.yml|rest\/workflows|assets\/.*\.map|_diag\/|healthz|status)/i;
+
+function formatDisplayPath(raw) {
+  const str = String(raw || '/');
+  let decoded = str;
+  try {
+    decoded = decodeURIComponent(str);
+  } catch {
+    decoded = str;
+  }
+  return decoded.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s{2,}/g, ' ').trim() || '/';
+}
+
+function isSignalOrBizPath(item) {
+  return Boolean((item?.signalHits || 0) > 0 || SIGNAL_BIZ_PATH_RE.test(String(item?.path || '')));
 }
 
 function fmtTime(ts) {
@@ -572,7 +603,7 @@ function applyLang() {
   }
   const stageTitle = document.getElementById('mapStageTitle');
   if (stageTitle) {
-    stageTitle.textContent = mapMode === 'session' ? dict.mapSessionHeading : dict.mapHeading;
+    stageTitle.textContent = mapMode === 'explore' ? dict.mapExploreHeading : dict.mapHeading;
   }
 }
 
@@ -1271,8 +1302,9 @@ function renderOverview(data) {
   const pStats = document.getElementById('postureStats');
   pStats.replaceChildren();
   const hostDisplay = obs.distinct_hosts !== undefined ? obs.distinct_hosts : obs.unique_hosts;
+  const aiIpsCount = data.ai_summary?.ai_ips || 0;
   const statItems = [
-    [dict.pEvents, fmtNum(obs.total_requests), 'v-cyan'],
+    [dict.pAiIps, fmtNum(aiIpsCount), aiIpsCount > 0 ? 'v-emerald' : 'v-cyan'],
     [dict.pSessions, fmtNum(obs.observed_sessions), ''],
     [dict.pHosts, fmtNum(hostDisplay), 'v-amber'],
     [dict.pLinked, fmtNum(obs.linked_sessions), ''],
@@ -1320,13 +1352,25 @@ function renderOverview(data) {
       ipSpan.className = 'mono-ip';
       ipSpan.textContent = `${item.geo?.flag ? `${item.geo.flag} ` : ''}${item.ip || item.sid}`;
       top.appendChild(ipSpan);
-      top.appendChild(makeRiskBadge(item.risk ?? 0, item.status === 403 || item.decision === 'soft_block'));
+
+      const badges = document.createElement('span');
+      badges.className = 'feed-badges';
+      if ((item.count || 1) > 1) {
+        const rep = document.createElement('span');
+        rep.className = 'repeat-badge';
+        rep.textContent = `×${item.count}`;
+        badges.appendChild(rep);
+      }
+      badges.appendChild(makeRiskBadge(item.risk ?? 0, item.status === 403 || item.decision === 'soft_block'));
+      top.appendChild(badges);
 
       const meta = document.createElement('div');
       meta.className = 'feed-meta';
       const pathSpan = document.createElement('span');
       pathSpan.className = 'path-trunc';
-      pathSpan.textContent = `${item.method || 'GET'} ${item.path || '/'}`;
+      const displayPath = formatDisplayPath(item.path || '/');
+      pathSpan.textContent = `${item.method || 'GET'} ${displayPath}`;
+      pathSpan.title = `${item.method || 'GET'} ${item.path || '/'}`;
       const timeSpan = document.createElement('span');
       timeSpan.textContent = fmtTime(item.ts);
       meta.appendChild(pathSpan);
@@ -1348,7 +1392,7 @@ function renderOverview(data) {
     empty.textContent = dict.noData;
     rankEl.appendChild(empty);
   } else {
-    sources.slice(0, 10).forEach((s, idx) => {
+    sources.slice(0, 12).forEach((s, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'rank-item';
@@ -1378,9 +1422,23 @@ function renderOverview(data) {
       meta.className = 'rank-meta';
       const pSpan = document.createElement('span');
       pSpan.className = 'path-trunc';
-      pSpan.textContent = `${s.last_path || '/'} · ${s.sessions} sess`;
+      pSpan.textContent = `${formatDisplayPath(s.last_path || '/')} · ${s.sessions} sess`;
+      pSpan.title = s.last_path || '/';
+      const rBadges = document.createElement('span');
+      rBadges.className = 'rank-badges';
+      const vHosts = s.visited_hosts ?? s.hosts_count ?? 0;
+      if (vHosts > 1) {
+        const hb = document.createElement('span');
+        hb.className = 'host-badge';
+        hb.textContent = `${vHosts} ${dict.hostsBadgeUnit}`;
+        rBadges.appendChild(hb);
+      }
+      const clsPill = makeClassPill(s);
+      clsPill.classList.add('class-mini');
+      rBadges.appendChild(clsPill);
+      rBadges.appendChild(makeRiskBadge(s.max_risk ?? 0, s.blocked_hits > 0 && s.max_risk >= 70));
       meta.appendChild(pSpan);
-      meta.appendChild(makeRiskBadge(s.max_risk ?? 0, s.blocked_hits > 0 && s.max_risk >= 70));
+      meta.appendChild(rBadges);
 
       btn.appendChild(top);
       btn.appendChild(geoSub);
@@ -1394,11 +1452,16 @@ function renderOverview(data) {
   document.getElementById('calloutTopIp').textContent = sources[0]
     ? `${sources[0].geo?.flag ? `${sources[0].geo.flag} ` : ''}${sources[0].ip} (${fmtNum(sources[0].requests)})`
     : '—';
-  document.getElementById('calloutTopPath').textContent = lastLearned[0]
-    ? `${lastLearned[0].path} (${fmtNum(lastLearned[0].hits)})`
-    : '—';
+  const topPathEl = document.getElementById('calloutTopPath');
+  if (lastLearned[0]) {
+    topPathEl.textContent = `${formatDisplayPath(lastLearned[0].path)} (${fmtNum(lastLearned[0].hits)})`;
+    topPathEl.title = lastLearned[0].path;
+  } else {
+    topPathEl.textContent = '—';
+    topPathEl.title = '';
+  }
 
-  // Interaction Funnel (Kill-Chain + separated Enforcement)
+  // Interaction Funnel (Kill-Chain + separated Enforcement + AI Profile summary)
   const fBase = Math.max(1, Number(funnel.recon_requests) || 1);
   renderLedMeters(document.getElementById('funnelList'), [
     { label: dict.fRecon, value: funnel.recon_requests || 0, ratio: (funnel.recon_requests || 0) / fBase, tone: 'cyan' },
@@ -1410,6 +1473,41 @@ function renderOverview(data) {
   renderLedMeters(document.getElementById('funnelEnforcement'), [
     { label: dict.fBlocked, value: funnel.blocked_hits || 0, ratio: (funnel.blocked_hits || 0) / fBase, tone: 'violet' },
   ]);
+
+  const aiStrip = document.getElementById('aiSummaryStrip');
+  if (aiStrip) {
+    aiStrip.replaceChildren();
+    const aiSum = data.ai_summary || {};
+    const topProds = Array.isArray(aiSum.top_products) ? aiSum.top_products : [];
+    for (const [key, count] of topProds) {
+      const chip = document.createElement('span');
+      chip.className = 'class-pill class-ai class-mini';
+      chip.textContent = PRODUCT_LABELS[key] || key;
+      const c = document.createElement('span');
+      c.className = 'class-conf';
+      c.textContent = String(count);
+      chip.appendChild(c);
+      aiStrip.appendChild(chip);
+    }
+    if ((aiSum.uncensored_ips || 0) > 0) {
+      const u = document.createElement('span');
+      u.className = 'cog-pill cog-uncensored';
+      u.textContent = `${dict.cogUncensored} · ${aiSum.uncensored_ips}`;
+      aiStrip.appendChild(u);
+    }
+    if ((aiSum.aligned_ips || 0) > 0) {
+      const a = document.createElement('span');
+      a.className = 'cog-pill cog-aligned';
+      a.textContent = `${dict.cogAligned} · ${aiSum.aligned_ips}`;
+      aiStrip.appendChild(a);
+    }
+    if (aiStrip.childElementCount === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'ai-summary-empty';
+      empty.textContent = dict.aiNoneYet;
+      aiStrip.appendChild(empty);
+    }
+  }
 
   // Model-Assumed Estimates (per-IP summed across active source IPs)
   const estBox = document.getElementById('estimatedMetrics');
@@ -1442,7 +1540,7 @@ function renderOverview(data) {
   renderLedMeters(document.getElementById('hostLoadBars'), [
     { label: dict.rCpu, value: cpuPct, ratio: cpuPct / 100, display: `${run.cpu_load_1m ?? 0} (${cpuPct}%)`, tone: cpuPct > 80 ? 'crimson' : 'cyan' },
     { label: dict.rMem, value: memPct, ratio: memPct / 100, display: `${memPct.toFixed(1)}%`, tone: memPct > 85 ? 'crimson' : 'amber' },
-    { label: dict.rRss, value: run.rss_mb || 0, ratio: rssPct / 100, display: `${run.rss_mb ?? 0} MiB`, tone: 'emerald' },
+    { label: dict.rRss, value: run.rss_mb || 0, ratio: rssPct / 100, display: `${run.rss_mb ?? 0} / ${run.rss_budget_mb ?? 384} MiB`, tone: 'emerald' },
     { label: dict.rDisk, value: diskPct, ratio: diskPct / 100, display: run.disk_used_pct !== null ? `${diskPct.toFixed(1)}%` : '—', tone: diskPct > 85 ? 'crimson' : 'cyan' },
   ]);
 
@@ -1461,12 +1559,22 @@ function renderOverview(data) {
     protoStrip.appendChild(chip);
   }
 
-  // Top Paths LED Bars + Table
-  const maxHit = Math.max(1, Number(lastLearned[0]?.hits) || 1);
+  renderTopPaths();
+  renderSourcesTable();
+  renderSessionsTable();
+  renderMap();
+}
+
+function renderTopPaths() {
+  document.getElementById('pathsAllBtn')?.classList.toggle('active', pathsFilterMode === 'all');
+  document.getElementById('pathsSignalBtn')?.classList.toggle('active', pathsFilterMode === 'signal');
+  const filtered =
+    pathsFilterMode === 'signal' ? lastLearned.filter((item) => isSignalOrBizPath(item)) : lastLearned;
+  const maxHit = Math.max(1, Number(filtered[0]?.hits) || 1);
   renderLedMeters(
     document.getElementById('topPathsBars'),
-    lastLearned.slice(0, 6).map((item) => ({
-      label: item.path,
+    filtered.slice(0, 6).map((item) => ({
+      label: formatDisplayPath(item.path),
       value: item.hits,
       ratio: item.hits / maxHit,
       tone: item.signalHits > 0 ? 'amber' : 'cyan',
@@ -1475,11 +1583,11 @@ function renderOverview(data) {
 
   const learnedBody = document.getElementById('learnedBody');
   learnedBody.replaceChildren();
-  for (const item of lastLearned.slice(0, 30)) {
+  for (const item of filtered.slice(0, 30)) {
     const tr = document.createElement('tr');
     const pTd = document.createElement('td');
     pTd.className = 'cell-path';
-    pTd.textContent = String(item.path);
+    pTd.textContent = formatDisplayPath(item.path);
     pTd.title = String(item.path);
     tr.appendChild(pTd);
     for (const val of [fmtNum(item.hits), fmtNum(item.ok), fmtNum(item.signalHits)]) {
@@ -1490,10 +1598,6 @@ function renderOverview(data) {
     }
     learnedBody.appendChild(tr);
   }
-
-  renderSourcesTable();
-  renderSessionsTable();
-  renderMap();
 }
 
 async function loadOverview() {
@@ -1560,6 +1664,15 @@ tabs.forEach((tab, idx) => {
       prev.focus();
     }
   });
+});
+
+document.getElementById('pathsAllBtn')?.addEventListener('click', () => {
+  pathsFilterMode = 'all';
+  renderTopPaths();
+});
+document.getElementById('pathsSignalBtn')?.addEventListener('click', () => {
+  pathsFilterMode = 'signal';
+  renderTopPaths();
 });
 
 // Map mode toggle (Global vs unified Explore Topology)

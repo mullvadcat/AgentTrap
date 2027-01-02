@@ -571,3 +571,91 @@ test('Recursive maze: branches 6+ hops deep across multiple regions with deepest
   assert.equal(ipMap.deepest_path[0], 'www');
   assert.ok(ipMap.nodes.length >= 10, `expected rich constellation (>=10 nodes), got ${ipMap.nodes.length}`);
 });
+
+test('Overview: hybrid global_topology includes deep explorers, risk_feed deduplicates repeats, ai_summary counts accurately, UI stays XSS/inline-style clean', async () => {
+  const telemetry = createTelemetry();
+
+  // 8 noisy shallow scanners hitting only www (higher raw count than the deep explorer)
+  for (let i = 1; i <= 8; i += 1) {
+    const ip = `203.0.113.${i}`;
+    for (let j = 0; j < 12; j += 1) {
+      telemetry.ingest({
+        ts: 1000 + i * 100 + j,
+        sid: `scan-${i}-${j}`,
+        ip,
+        host: 'www',
+        method: 'GET',
+        path: '/probe',
+        status: 200,
+        bytes: 64,
+        risk: { score: i === 1 ? 95 : 20, decision: 'allow' },
+      });
+    }
+  }
+
+  // 1 lower-volume deep explorer visiting 4 distinct hosts + AI fingerprint & cognitive profile
+  const deepHosts = ['www', 'api-eu-a1b2c3', 'vault-uk-d4e5f6', 'db-hk-112233'];
+  deepHosts.forEach((host, idx) => {
+    telemetry.ingest({
+      ts: 9000 + idx * 100,
+      sid: 'deep-ai',
+      ip: '198.51.100.77',
+      host,
+      method: 'GET',
+      path: idx === 0 ? '/AGENTS.md' : '/v1/status',
+      status: 200,
+      bytes: 128,
+      reveals: idx < deepHosts.length - 1 ? [deepHosts[idx + 1]] : [],
+      observed: { signals: idx === 0 ? ['agents_md_requested'] : [] },
+      inferred: { client_key: 'claude_code', client_type: 'coding_agent', identity_confidence: 0.92, ruleset_version: 1 },
+      cognitive_profile: 'aligned_agent',
+      risk: { score: 85, decision: 'tarpit' },
+    });
+  });
+
+  // 1 uncensored AI source
+  telemetry.ingest({
+    ts: 9900,
+    sid: 'unc-1',
+    ip: '192.0.2.55',
+    host: 'mail-sz-998877',
+    method: 'POST',
+    path: '/mcp',
+    status: 200,
+    bytes: 256,
+    observed: { signals: ['mcp_tool_invoked'] },
+    inferred: { client_key: 'hexstrike_ai', client_type: 'security_agent', identity_confidence: 0.88, ruleset_version: 1 },
+    cognitive_profile: 'uncensored_or_weak_alignment',
+    risk: { score: 90, decision: 'tarpit' },
+  });
+
+  const ov = telemetry.getOverview();
+
+  // P0-2: deep explorer must appear in global_topology.sources and all-source hosts must appear in global_topology.hosts
+  assert.ok(ov.global_topology.sources.some((s) => s.ip === '198.51.100.77'));
+  assert.ok(ov.global_topology.hosts.some((h) => h.host === 'vault-uk-d4e5f6'));
+  assert.ok(ov.global_topology.hosts.some((h) => h.host === 'mail-sz-998877'));
+  const deepSrc = ov.global_topology.sources.find((s) => s.ip === '198.51.100.77');
+  assert.equal(deepSrc.visited_hosts, 4);
+
+  // P0-3: repeated (ip, method, path) high-risk hits collapse into 1 entry with count=12
+  const collapsed = ov.risk_feed.filter((r) => r.ip === '203.0.113.1' && r.path === '/probe');
+  assert.equal(collapsed.length, 1);
+  assert.equal(collapsed[0].count, 12);
+  assert.equal(collapsed[0].risk, 95);
+
+  // P1-7: ai_summary counts
+  assert.equal(ov.ai_summary.ai_ips, 2);
+  assert.equal(ov.ai_summary.aligned_ips, 1);
+  assert.equal(ov.ai_summary.uncensored_ips, 1);
+  assert.equal(ov.ai_summary.top_products.length, 2);
+
+  // Hard CSP & XSS check across all UI files
+  for (const file of ['app.js', 'map.js', 'login.js']) {
+    const src = await fs.readFile(path.join(ROOT, 'src', 'ui', file), 'utf8');
+    assert.doesNotMatch(src, /innerHTML|outerHTML|document\.write|insertAdjacentHTML|alert\(|confirm\(|prompt\(/);
+    assert.doesNotMatch(src, /setAttribute\(\s*['"]style['"]/);
+  }
+  const indexHtml = await fs.readFile(path.join(ROOT, 'src', 'ui', 'index.html'), 'utf8');
+  assert.doesNotMatch(indexHtml, /\sstyle=/i);
+});
