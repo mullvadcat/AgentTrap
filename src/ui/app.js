@@ -100,11 +100,12 @@ const TEXT = {
     trendHeading: 'Activity Trend',
     feedHeading: 'High-Risk Feed',
     mapHeading: 'Global Source Topology',
-    mapIpHeading: 'IP History Topology',
-    mapSessionHeading: 'Session Host Graph',
-    mapGlobal: 'Topology',
-    mapIp: 'IP History',
-    mapSession: 'Session Graph',
+    mapExploreHeading: 'Explore Topology',
+    mapGlobal: 'Global',
+    mapExplore: 'Explore',
+    mapGlobalScope: 'TOP 8 IPs · EDGE · HOSTS',
+    mapGroupIps: 'By Source IP (History)',
+    mapGroupSessions: 'By Session (Recent)',
     viewIpTopoBtn: 'View IP Topology',
     colLastSeen: 'Last Seen',
     topSourceLabel: 'Top Source IP',
@@ -227,11 +228,12 @@ const TEXT = {
     trendHeading: '请求趋势',
     feedHeading: '高危事件流',
     mapHeading: '来源 IP 与虚拟主机拓扑',
-    mapIpHeading: 'IP 历史探索拓扑',
-    mapSessionHeading: '单会话探索拓扑',
+    mapExploreHeading: '探索拓扑',
     mapGlobal: '全局拓扑',
-    mapIp: 'IP 历史拓扑',
-    mapSession: '会话拓扑',
+    mapExplore: '探索拓扑',
+    mapGlobalScope: 'TOP 8 IP · 网关 · 主机',
+    mapGroupIps: '按来源 IP（历史合并）',
+    mapGroupSessions: '按单次会话（最近）',
     viewIpTopoBtn: '查看历史拓扑',
     colLastSeen: '最近时间',
     topSourceLabel: '最高频来源 IP',
@@ -341,8 +343,8 @@ let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute(
 let lastOverview = null;
 let lastLearned = [];
 let mapMode = 'global';
+let exploreTarget = { kind: 'ip', value: '' };
 let activeMapSession = null;
-let activeMapIp = null;
 let activeMapIpData = null;
 let refreshTimer = null;
 
@@ -828,7 +830,7 @@ async function openSession(sid) {
   }
   if (mapRes.ok) {
     activeMapSession = await mapRes.json();
-    if (mapMode === 'session') {
+    if (mapMode === 'explore' && exploreTarget.kind === 'session' && exploreTarget.value === sid) {
       renderMap();
     }
   }
@@ -844,48 +846,93 @@ function getRankedTopoIps() {
   );
 }
 
-function syncMapIpSelect() {
+function syncMapTargetSelect() {
   const sel = document.getElementById('mapIpSelect');
   if (!sel) return;
-  const ranked = getRankedTopoIps().slice(0, 30);
-  sel.replaceChildren();
+  const dict = tDict();
   const isZh = currentLang === 'zh-CN';
+  const ranked = getRankedTopoIps().slice(0, 30);
+  const recentSessions = Array.isArray(lastOverview?.sessions_summary)
+    ? lastOverview.sessions_summary.slice(0, 20)
+    : [];
+
+  sel.replaceChildren();
+
+  const ipGroup = document.createElement('optgroup');
+  ipGroup.label = dict.mapGroupIps;
   for (const s of ranked) {
     const opt = document.createElement('option');
-    opt.value = s.ip;
+    opt.value = `ip:${s.ip}`;
     const hCount = s.visited_hosts ?? s.hosts_count ?? 1;
     const flag = s.geo?.flag ? `${s.geo.flag} ` : '';
     opt.textContent = isZh
-      ? `${flag}${s.ip} (${hCount} 主机 · ${s.requests} 次)`
-      : `${flag}${s.ip} (${hCount} hosts · ${s.requests} req)`;
-    sel.appendChild(opt);
+      ? `${flag}${s.ip} · ${hCount}主 · ${s.requests}次`
+      : `${flag}${s.ip} · ${hCount}h · ${s.requests}r`;
+    ipGroup.appendChild(opt);
   }
-  if (activeMapIp && !ranked.some((s) => s.ip === activeMapIp)) {
+  if (exploreTarget.kind === 'ip' && exploreTarget.value && !ranked.some((s) => s.ip === exploreTarget.value)) {
     const custom = document.createElement('option');
-    custom.value = activeMapIp;
-    custom.textContent = activeMapIp;
-    sel.prepend(custom);
+    custom.value = `ip:${exploreTarget.value}`;
+    custom.textContent = `IP ${exploreTarget.value}`;
+    ipGroup.prepend(custom);
   }
-  if (activeMapIp) sel.value = activeMapIp;
+  sel.appendChild(ipGroup);
+
+  if (recentSessions.length > 0 || (exploreTarget.kind === 'session' && exploreTarget.value)) {
+    const sessGroup = document.createElement('optgroup');
+    sessGroup.label = dict.mapGroupSessions;
+    for (const sess of recentSessions) {
+      const opt = document.createElement('option');
+      opt.value = `sid:${sess.sid}`;
+      const ip = Array.isArray(sess.ips) && sess.ips[0] ? sess.ips[0] : '';
+      opt.textContent = isZh
+        ? `${sess.sid} · ${ip} · ${sess.requests}次`
+        : `${sess.sid} · ${ip} · ${sess.requests}r`;
+      sessGroup.appendChild(opt);
+    }
+    if (
+      exploreTarget.kind === 'session' &&
+      exploreTarget.value &&
+      !recentSessions.some((s) => s.sid === exploreTarget.value)
+    ) {
+      const custom = document.createElement('option');
+      custom.value = `sid:${exploreTarget.value}`;
+      custom.textContent = `SID ${exploreTarget.value}`;
+      sessGroup.prepend(custom);
+    }
+    sel.appendChild(sessGroup);
+  }
+
+  const desired = exploreTarget.value ? `${exploreTarget.kind}:${exploreTarget.value}` : '';
+  if (desired) sel.value = desired;
 }
 
 async function openIpTopology(ip) {
   if (!ip) return;
-  activeMapIp = ip;
-  mapMode = 'ip';
-  syncMapIpSelect();
+  exploreTarget = { kind: 'ip', value: ip };
+  mapMode = 'explore';
+  syncMapTargetSelect();
   const res = await fetch(`/api/map/ip/${encodeURIComponent(ip)}`);
   if (res.status === 401) {
     window.location.href = '/login';
     return;
   }
-  if (res.ok) {
-    activeMapIpData = await res.json();
-  } else {
-    activeMapIpData = null;
-  }
+  activeMapIpData = res.ok ? await res.json() : null;
   renderMap();
-  document.getElementById('mapSvg')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function openSessionTopology(sid) {
+  if (!sid) return;
+  exploreTarget = { kind: 'session', value: sid };
+  mapMode = 'explore';
+  syncMapTargetSelect();
+  const res = await fetch(`/api/map/${encodeURIComponent(sid)}`);
+  if (res.status === 401) {
+    window.location.href = '/login';
+    return;
+  }
+  activeMapSession = res.ok ? await res.json() : null;
+  renderMap();
 }
 
 function updateSortHeaders(tableName) {
@@ -1050,10 +1097,11 @@ function renderSessionsTable() {
   }
 }
 
-function appendMetaChip(container, text, cls = '') {
+function appendMetaChip(container, text, cls = '', titleText = '') {
   const chip = document.createElement('span');
   chip.className = cls ? `meta-chip ${cls}` : 'meta-chip';
   chip.textContent = text;
+  if (titleText) chip.title = titleText;
   container.appendChild(chip);
 }
 
@@ -1063,27 +1111,26 @@ function renderMapMeta() {
   metaEl.replaceChildren();
   const isZh = currentLang === 'zh-CN';
 
-  if (mapMode === 'session') {
+  if (mapMode === 'explore' && exploreTarget.kind === 'session') {
     const m = activeMapSession;
     if (!m) return;
     const primaryIp = Array.isArray(m.ips) && m.ips[0] ? m.ips[0] : '—';
     const geoText = m.geo ? `${m.geo.flag || '🌐'} ${geoLabelFor(m.geo)}` : '';
-    appendMetaChip(metaEl, `IP ${primaryIp}`, 'meta-chip-cyan');
-    if (geoText) appendMetaChip(metaEl, geoText);
+    appendMetaChip(metaEl, primaryIp, 'meta-chip-cyan');
+    if (geoText) appendMetaChip(metaEl, geoText, 'meta-chip-geo', geoText);
     if (m.sid) appendMetaChip(metaEl, `SID ${m.sid}`);
     appendMetaChip(metaEl, isZh ? `${m.max_depth ?? 0} 跳` : `${m.max_depth ?? 0} hop`);
-    if (m.last_seen) appendMetaChip(metaEl, fmtDateTime(m.last_seen));
     return;
   }
 
-  if (mapMode === 'ip') {
+  if (mapMode === 'explore' && exploreTarget.kind === 'ip') {
     const m = activeMapIpData;
     if (!m) return;
     const geoText = m.geo ? `${m.geo.flag || '🌐'} ${geoLabelFor(m.geo)}` : '';
-    appendMetaChip(metaEl, `IP ${m.ip}`, 'meta-chip-cyan');
-    if (geoText) appendMetaChip(metaEl, geoText);
+    appendMetaChip(metaEl, m.ip, 'meta-chip-cyan');
+    if (geoText) appendMetaChip(metaEl, geoText, 'meta-chip-geo', geoText);
     appendMetaChip(metaEl, isZh ? `${m.session_count || 0} 会话` : `${m.session_count || 0} sess`);
-    appendMetaChip(metaEl, isZh ? `${m.visited_hosts || 0} 台已访主机` : `${m.visited_hosts || 0} hosts`);
+    appendMetaChip(metaEl, isZh ? `${m.visited_hosts || 0} 主机` : `${m.visited_hosts || 0} hosts`);
     appendMetaChip(metaEl, isZh ? `${m.max_depth ?? 0} 跳` : `${m.max_depth ?? 0} hop`);
     return;
   }
@@ -1102,23 +1149,23 @@ function renderMap() {
   const svgEl = document.getElementById('mapSvg');
   const titleEl = document.getElementById('mapStageTitle');
   const ipSel = document.getElementById('mapIpSelect');
+  const globalScope = document.getElementById('mapGlobalScope');
   document.getElementById('mapGlobalBtn')?.classList.toggle('active', mapMode === 'global');
-  document.getElementById('mapIpBtn')?.classList.toggle('active', mapMode === 'ip');
-  document.getElementById('mapSessionBtn')?.classList.toggle('active', mapMode === 'session');
+  document.getElementById('mapExploreBtn')?.classList.toggle('active', mapMode === 'explore');
   if (ipSel) {
-    ipSel.hidden = mapMode !== 'ip';
-    if (mapMode === 'ip') syncMapIpSelect();
+    ipSel.hidden = mapMode !== 'explore';
+    if (mapMode === 'explore') syncMapTargetSelect();
+  }
+  if (globalScope) {
+    globalScope.hidden = mapMode !== 'global';
   }
   if (titleEl) {
-    if (mapMode === 'session') titleEl.textContent = dict.mapSessionHeading;
-    else if (mapMode === 'ip') titleEl.textContent = dict.mapIpHeading;
-    else titleEl.textContent = dict.mapHeading;
+    titleEl.textContent = mapMode === 'explore' ? dict.mapExploreHeading : dict.mapHeading;
   }
   renderMapMeta();
-  if (mapMode === 'session') {
-    renderHostMap(svgEl, activeMapSession || { nodes: [], edges: [] });
-  } else if (mapMode === 'ip') {
-    renderHostMap(svgEl, activeMapIpData || { nodes: [], edges: [] });
+  if (mapMode === 'explore') {
+    const data = exploreTarget.kind === 'session' ? activeMapSession : activeMapIpData;
+    renderHostMap(svgEl, data || { nodes: [], edges: [] });
   } else {
     renderGlobalTopology(svgEl, lastOverview?.global_topology || {}, {
       onSelectIp: (ip) => void openSource(ip),
@@ -1430,14 +1477,12 @@ async function loadOverview() {
   }
   lastOverview = data;
 
-  const rows = Array.isArray(data.sessions_summary) ? data.sessions_summary : [];
-  if (!activeMapSession && rows.length > 0) {
-    const mapRes = await fetch(`/api/map/${encodeURIComponent(rows[0].sid)}`);
-    if (mapRes.ok) activeMapSession = await mapRes.json();
-  }
-  if (mapMode === 'ip' && activeMapIp) {
-    const ipMapRes = await fetch(`/api/map/ip/${encodeURIComponent(activeMapIp)}`);
+  if (mapMode === 'explore' && exploreTarget.kind === 'ip' && exploreTarget.value) {
+    const ipMapRes = await fetch(`/api/map/ip/${encodeURIComponent(exploreTarget.value)}`);
     if (ipMapRes.ok) activeMapIpData = await ipMapRes.json();
+  } else if (mapMode === 'explore' && exploreTarget.kind === 'session' && exploreTarget.value) {
+    const sessMapRes = await fetch(`/api/map/${encodeURIComponent(exploreTarget.value)}`);
+    if (sessMapRes.ok) activeMapSession = await sessMapRes.json();
   }
   renderOverview(data);
 }
@@ -1476,28 +1521,32 @@ tabs.forEach((tab, idx) => {
   });
 });
 
-// Map mode toggle
+// Map mode toggle (Global vs unified Explore Topology)
 document.getElementById('mapGlobalBtn')?.addEventListener('click', () => {
   mapMode = 'global';
   renderMap();
 });
-document.getElementById('mapIpBtn')?.addEventListener('click', () => {
-  mapMode = 'ip';
+document.getElementById('mapExploreBtn')?.addEventListener('click', () => {
+  mapMode = 'explore';
+  if (exploreTarget.value) {
+    if (exploreTarget.kind === 'session') void openSessionTopology(exploreTarget.value);
+    else void openIpTopology(exploreTarget.value);
+    return;
+  }
   const ranked = getRankedTopoIps();
-  const target = activeMapIp || ranked[0]?.ip;
-  if (target) {
-    void openIpTopology(target);
+  if (ranked[0]?.ip) {
+    void openIpTopology(ranked[0].ip);
   } else {
     renderMap();
   }
 });
 document.getElementById('mapIpSelect')?.addEventListener('change', (ev) => {
-  const nextIp = ev.target?.value;
-  if (nextIp) void openIpTopology(nextIp);
-});
-document.getElementById('mapSessionBtn')?.addEventListener('click', () => {
-  mapMode = 'session';
-  renderMap();
+  const raw = String(ev.target?.value || '');
+  if (raw.startsWith('ip:')) {
+    void openIpTopology(raw.slice(3));
+  } else if (raw.startsWith('sid:')) {
+    void openSessionTopology(raw.slice(4));
+  }
 });
 
 // Quick filter chips

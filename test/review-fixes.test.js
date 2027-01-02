@@ -489,7 +489,8 @@ test('Telemetry: getIpMap merges multi-session cookie-less visits into BFS histo
 
   const html = await fs.readFile(path.join(ROOT, 'src/ui/index.html'), 'utf8');
   const appJs = await fs.readFile(path.join(ROOT, 'src/ui/app.js'), 'utf8');
-  assert.match(html, /id="mapIpBtn"/);
+  assert.match(html, /id="mapExploreBtn"/);
+  assert.doesNotMatch(html, /id="mapIpBtn"/);
   assert.match(html, /id="mapIpSelect"/);
   assert.match(html, /id="mapStageMeta"/);
   assert.match(html, /data-sort="last_seen"/);

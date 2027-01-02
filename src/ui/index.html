@@ -85,18 +85,18 @@
         <!-- Center Stage -->
         <div class="deck-col deck-center">
           <section class="panel-card stage-card">
-            <div class="panel-head panel-head-wrap">
-              <div class="stage-title-wrap">
-                <h2 id="mapStageTitle" data-i18n="mapHeading">Global Source Topology</h2>
-                <div id="mapStageMeta" class="stage-meta"></div>
+            <div class="panel-head stage-head">
+              <h2 id="mapStageTitle" data-i18n="mapHeading">Global Source Topology</h2>
+              <div class="seg-toggle" role="group" aria-label="Map mode">
+                <button type="button" id="mapGlobalBtn" class="seg-btn active" data-i18n="mapGlobal">Topology</button>
+                <button type="button" id="mapExploreBtn" class="seg-btn" data-i18n="mapExplore">Explore</button>
               </div>
-              <div class="map-controls">
-                <select id="mapIpSelect" class="ctrl-select map-ip-select" aria-label="Select IP for history topology" hidden></select>
-                <div class="seg-toggle" role="group" aria-label="Map mode">
-                  <button type="button" id="mapGlobalBtn" class="seg-btn active" data-i18n="mapGlobal">Topology</button>
-                  <button type="button" id="mapIpBtn" class="seg-btn" data-i18n="mapIp">IP History</button>
-                  <button type="button" id="mapSessionBtn" class="seg-btn" data-i18n="mapSession">Session Graph</button>
-                </div>
+            </div>
+            <div class="stage-subbar">
+              <div id="mapStageMeta" class="stage-meta"></div>
+              <div class="stage-subbar-right">
+                <span id="mapGlobalScope" class="meta-scope-pill" data-i18n="mapGlobalScope">TOP 8 IPs · EDGE · HOSTS</span>
+                <select id="mapIpSelect" class="ctrl-select map-ip-select" aria-label="Select IP or session topology" hidden></select>
               </div>
             </div>
             <div class="stage-canvas">
