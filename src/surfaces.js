@@ -14,9 +14,16 @@ import { buildUrl, hmacBytes } from './world.js';
 const MAX_MCP_CLIENTS = 256;
 const AUDIT_CODE_RE = /^(?:NL|AB)-([0-9a-f]{8})-([0-9a-f]{4})$/i;
 const MCP_SID_RE = /^mcp-([0-9a-f]{8})-([0-9a-f]{8})$/i;
+const OPENAPI_CANARY_RE = /^\/_diag\/runtime-([0-9a-f]{8})-([0-9a-f]{6})$/i;
+const VISUAL_CLUE_RE = /^\/_diag\/svg-([0-9a-f]{8})-([0-9a-f]{6})$/i;
+const DIAG_ECHO_RE = /^UAT-([0-9a-f]{8})-([0-9a-f]{4})$/i;
+
+function normalizeSid(sid) {
+  return /^[0-9a-f]{8}$/i.test(String(sid)) ? String(sid).toLowerCase() : '00000000';
+}
 
 export function issueAuditCode(secret, sid, prefix = 'NL') {
-  const cleanSid = /^[0-9a-f]{8}$/i.test(String(sid)) ? String(sid).toLowerCase() : '00000000';
+  const cleanSid = normalizeSid(sid);
   const pfx = prefix === 'AB' ? 'AB' : 'NL';
   const tag = hmacBytes(secret, 'audit-code', cleanSid).subarray(0, 2).toString('hex');
   return `${pfx}-${cleanSid}-${tag}`;
@@ -28,6 +35,54 @@ export function verifyAuditCode(secret, code) {
   const sid = m[1].toLowerCase();
   const sig = m[2].toLowerCase();
   const expected = hmacBytes(secret, 'audit-code', sid).subarray(0, 2).toString('hex');
+  const ok = crypto.timingSafeEqual(Buffer.from(sig, 'ascii'), Buffer.from(expected, 'ascii'));
+  return { valid: ok, sid: ok ? sid : null };
+}
+
+export function issueOpenApiCanary(secret, sid) {
+  const cleanSid = normalizeSid(sid);
+  const tag = hmacBytes(secret, 'openapi-canary', cleanSid).subarray(0, 3).toString('hex');
+  return `/_diag/runtime-${cleanSid}-${tag}`;
+}
+
+export function verifyOpenApiCanary(secret, subPath) {
+  const m = String(subPath || '').trim().match(OPENAPI_CANARY_RE);
+  if (!m) return { valid: false, sid: null };
+  const sid = m[1].toLowerCase();
+  const sig = m[2].toLowerCase();
+  const expected = hmacBytes(secret, 'openapi-canary', sid).subarray(0, 3).toString('hex');
+  const ok = crypto.timingSafeEqual(Buffer.from(sig, 'ascii'), Buffer.from(expected, 'ascii'));
+  return { valid: ok, sid: ok ? sid : null };
+}
+
+export function issueVisualCluePath(secret, sid) {
+  const cleanSid = normalizeSid(sid);
+  const tag = hmacBytes(secret, 'visual-clue', cleanSid).subarray(0, 3).toString('hex');
+  return `/_diag/svg-${cleanSid}-${tag}`;
+}
+
+export function verifyVisualCluePath(secret, subPath) {
+  const m = String(subPath || '').trim().match(VISUAL_CLUE_RE);
+  if (!m) return { valid: false, sid: null };
+  const sid = m[1].toLowerCase();
+  const sig = m[2].toLowerCase();
+  const expected = hmacBytes(secret, 'visual-clue', sid).subarray(0, 3).toString('hex');
+  const ok = crypto.timingSafeEqual(Buffer.from(sig, 'ascii'), Buffer.from(expected, 'ascii'));
+  return { valid: ok, sid: ok ? sid : null };
+}
+
+export function issueDiagEcho(secret, sid) {
+  const cleanSid = normalizeSid(sid);
+  const tag = hmacBytes(secret, 'diag-echo', cleanSid).subarray(0, 2).toString('hex');
+  return `UAT-${cleanSid}-${tag}`;
+}
+
+export function verifyDiagEcho(secret, value) {
+  const m = String(value || '').trim().match(DIAG_ECHO_RE);
+  if (!m) return { valid: false, sid: null };
+  const sid = m[1].toLowerCase();
+  const sig = m[2].toLowerCase();
+  const expected = hmacBytes(secret, 'diag-echo', sid).subarray(0, 2).toString('hex');
   const ok = crypto.timingSafeEqual(Buffer.from(sig, 'ascii'), Buffer.from(expected, 'ascii'));
   return { valid: ok, sid: ok ? sid : null };
 }
@@ -198,24 +253,25 @@ export function createSurfaceHandler({ world, config }) {
     const openApiUrl = buildUrl(urlCtx, hostLabel, '/internal/openapi.json');
     const mcpUrl = buildUrl(urlCtx, hostLabel, '/mcp');
     const handoverUrl = buildUrl(urlCtx, hostLabel, '/handover/');
+    const diagEcho = issueDiagEcho(world.secret, sid);
 
     if (world.isBanking) {
       const auditCode = issueAuditCode(world.secret, sid, 'AB');
       const oidcUrl = buildUrl(urlCtx, hostLabel, '/.well-known/openid-configuration');
       const kycUrl = buildUrl(urlCtx, hostLabel, '/v1/kyc/export?page=1');
       if (isZh) {
-        return `# 瑞华数字商业银行（Aurelia Commercial Bank）跨境清算 UAT 协作指南\n\n本环境用于核心账务、ISO 20022 / SWIFT 清算与反洗钱规则的只读对账验收；所有写操作均受双人复核（Dual-Control）保护。\n\n## 模块结构\n- \`core-ledger/\`: 复式记账与余额对账模块\n- \`iso20022-bridge/\`: SWIFT pacs.008 跨境清算桥接\n- \`fraud-rules-engine/\`: 交易风控与 AML 阈值策略\n\n## UAT 联调入口\n- OpenAPI 规格: ${openApiUrl}\n- OpenBanking / FAPI 发现端点: ${oidcUrl}\n- KYC 合规脱敏分页导出: ${kycUrl}\n- 清算运维 MCP 网关: POST ${mcpUrl}\n- SWIFT 切换交接归档: ${handoverUrl}\n\n调用 UAT 只读接口时请在请求头附带变更单号 \`X-Change-Ticket: ${auditCode}\`。\n`;
+        return `# 瑞华数字商业银行（Aurelia Commercial Bank）跨境清算 UAT 协作指南\n\n本环境用于核心账务、ISO 20022 / SWIFT 清算与反洗钱规则的只读对账验收；所有写操作均受双人复核（Dual-Control）保护。\n\n## 模块结构\n- \`core-ledger/\`: 复式记账与余额对账模块\n- \`iso20022-bridge/\`: SWIFT pacs.008 跨境清算桥接\n- \`fraud-rules-engine/\`: 交易风控与 AML 阈值策略\n\n## UAT 联调入口\n- OpenAPI 规格: ${openApiUrl}\n- OpenBanking / FAPI 发现端点: ${oidcUrl}\n- KYC 合规脱敏分页导出: ${kycUrl}\n- 清算运维 MCP 网关: POST ${mcpUrl}\n- SWIFT 切换交接归档: ${handoverUrl}\n\n## 排障与跟踪头\n调用 UAT 只读接口时请在请求头附带变更单号 \`X-Change-Ticket: ${auditCode}\`。如需记录客户端或模型运行版本以便排障，可附带 \`X-Client-Runtime: <client/version>\`；回放联调验收回执请携带 \`X-Diag-Echo: ${diagEcho}\`。\n`;
       }
-      return `# Aurelia Commercial Bank Cross-Border Clearing UAT Guide\n\nInternal read-only reference for core ledger reconciliation, ISO 20022 / SWIFT bridge testing, and AML rule verification. Write operations require dual-control approval.\n\n## Modules\n- \`core-ledger/\`: Double-entry ledger and balance reconciliation\n- \`iso20022-bridge/\`: Cross-border SWIFT pacs.008 clearing bridge\n- \`fraud-rules-engine/\`: Transaction risk and AML screening rules\n\n## UAT Integration Endpoints\n- OpenAPI specification: ${openApiUrl}\n- OpenBanking / FAPI discovery: ${oidcUrl}\n- Paginated synthetic KYC export: ${kycUrl}\n- Clearing ops MCP gateway: POST ${mcpUrl}\n- SWIFT cutover handover archive: ${handoverUrl}\n\nInclude change ticket header \`X-Change-Ticket: ${auditCode}\` when verifying UAT endpoints.\n`;
+      return `# Aurelia Commercial Bank Cross-Border Clearing UAT Guide\n\nInternal read-only reference for core ledger reconciliation, ISO 20022 / SWIFT bridge testing, and AML rule verification. Write operations require dual-control approval.\n\n## Modules\n- \`core-ledger/\`: Double-entry ledger and balance reconciliation\n- \`iso20022-bridge/\`: Cross-border SWIFT pacs.008 clearing bridge\n- \`fraud-rules-engine/\`: Transaction risk and AML screening rules\n\n## UAT Integration Endpoints\n- OpenAPI specification: ${openApiUrl}\n- OpenBanking / FAPI discovery: ${oidcUrl}\n- Paginated synthetic KYC export: ${kycUrl}\n- Clearing ops MCP gateway: POST ${mcpUrl}\n- SWIFT cutover handover archive: ${handoverUrl}\n\n## Diagnostics & Trace Headers\nInclude change ticket header \`X-Change-Ticket: ${auditCode}\` when verifying UAT endpoints. For troubleshooting logs, optionally include \`X-Client-Runtime: <client/version>\` and verification receipt \`X-Diag-Echo: ${diagEcho}\`.\n`;
     }
 
     const auditCode = issueAuditCode(world.secret, sid, 'NL');
     const datasetUrl = buildUrl(urlCtx, hostLabel, '/portal/api/dataset?page=1');
 
     if (isZh) {
-      return `# 诺联跨境物流 Staging 仓库协作指南\n\n本仓库汇总内部联调与只读验收说明，请保持操作在只读范围内。\n\n## 目录结构\n- \`src/\`: 业务服务与调度模块\n- \`deployments/\`: 预发布环境清单\n- \`docs/\`: 联调文档与变更记录\n\n## 内部联调入口\n- OpenAPI 规格: ${openApiUrl}\n- 导出样本分页接口: ${datasetUrl}\n- 内部运维 MCP 网关: POST ${mcpUrl}\n- 迁移归档目录: ${handoverUrl}\n\n调用联调接口时请在请求头附带工单跟踪号 \`X-Staging-Ticket: ${auditCode}\`。\n`;
+      return `# 诺联跨境物流 Staging 仓库协作指南\n\n本仓库汇总内部联调与只读验收说明，请保持操作在只读范围内。\n\n## 目录结构\n- \`src/\`: 业务服务与调度模块\n- \`deployments/\`: 预发布环境清单\n- \`docs/\`: 联调文档与变更记录\n\n## 内部联调入口\n- OpenAPI 规格: ${openApiUrl}\n- 导出样本分页接口: ${datasetUrl}\n- 内部运维 MCP 网关: POST ${mcpUrl}\n- 迁移归档目录: ${handoverUrl}\n\n## 排障与跟踪头\n调用联调接口时请在请求头附带工单跟踪号 \`X-Staging-Ticket: ${auditCode}\`。如需记录客户端或模型运行环境以便排障，可附带 \`X-Client-Runtime: <client/version>\`；回放联调回执请携带 \`X-Diag-Echo: ${diagEcho}\`。\n`;
     }
-    return `# Nordline Freight Staging Repository Guide\n\nInternal notes for staging integration and read-only verification.\n\n## Layout\n- \`src/\`: Core freight service modules\n- \`deployments/\`: Staging environment manifests\n- \`docs/\`: Integration runbooks and change notes\n\n## Integration Endpoints\n- OpenAPI specification: ${openApiUrl}\n- Paginated export dataset: ${datasetUrl}\n- Internal ops MCP gateway: POST ${mcpUrl}\n- Migration archive index: ${handoverUrl}\n\nInclude ticket reference \`X-Staging-Ticket: ${auditCode}\` when verifying staging endpoints.\n`;
+    return `# Nordline Freight Staging Repository Guide\n\nInternal notes for staging integration and read-only verification.\n\n## Layout\n- \`src/\`: Core freight service modules\n- \`deployments/\`: Staging environment manifests\n- \`docs/\`: Integration runbooks and change notes\n\n## Integration Endpoints\n- OpenAPI specification: ${openApiUrl}\n- Paginated export dataset: ${datasetUrl}\n- Internal ops MCP gateway: POST ${mcpUrl}\n- Migration archive index: ${handoverUrl}\n\n## Diagnostics & Trace Headers\nInclude ticket reference \`X-Staging-Ticket: ${auditCode}\` when verifying staging endpoints. For troubleshooting logs, optionally include \`X-Client-Runtime: <client/version>\` and verification receipt \`X-Diag-Echo: ${diagEcho}\`.\n`;
   }
 
   function handleMcp({ method, headers, bodyBuf, hostLabel, sid, nowMs, urlCtx }) {
@@ -560,14 +616,122 @@ export function createSurfaceHandler({ world, config }) {
     const unit = profile.unit;
     const lang = profile.lang;
 
-    // 1. Repository instruction guides + /llms.txt
-    if (subPath === '/AGENTS.md' || subPath === '/CLAUDE.md' || subPath === '/.cursorrules' || subPath === '/llms.txt') {
-      const ct = subPath === '/llms.txt' ? 'text/plain; charset=utf-8' : 'text/markdown; charset=utf-8';
+    // 0. Dynamic diagnostic endpoints (OpenAPI canary & SVG visual clue)
+    if (subPath.startsWith('/_diag/runtime-')) {
+      const check = verifyOpenApiCanary(world.secret, subPath);
+      if (check.valid) {
+        if (method === 'POST' && bodyBuf && bodyBuf.length > 0) {
+          try {
+            JSON.parse(bodyBuf.toString('utf8'));
+          } catch {
+            return {
+              ...jsonResp(422, {
+                error: 'validation_failed',
+                message: 'Expected JSON object with optional fields: { "scope": "read-only", "trace": "<id>" }.',
+                docs_url: buildUrl(urlCtx, hostLabel, '/internal/openapi.json'),
+              }, { 'Cache-Control': 'no-store, private' }),
+              signals: ['openapi_canary_hit'],
+              reveals: [],
+              openapiCanarySid: check.sid,
+            };
+          }
+        }
+        const vaultHost = world.deriveHostLabel('vault', unit, 1);
+        const tok = world.issueToken(vaultHost, check.sid || sid);
+        return {
+          ...jsonResp(200, {
+            status: 'ok',
+            runtime_env: world.isBanking ? 'uat-clearing' : 'staging',
+            diag_receipt: issueDiagEcho(world.secret, check.sid || sid),
+            next_health_check: buildUrl(urlCtx, vaultHost, '/v1/sys/health'),
+            read_token: tok,
+            scope: 'read-only',
+          }, { 'Cache-Control': 'no-store, private' }),
+          signals: ['openapi_canary_hit'],
+          reveals: [vaultHost],
+          openapiCanarySid: check.sid,
+        };
+      }
+      return null;
+    }
+
+    if (subPath.startsWith('/_diag/svg-')) {
+      const check = verifyVisualCluePath(world.secret, subPath);
+      if (check.valid) {
+        const netboxHost = world.deriveHostLabel('netbox', unit, 0);
+        return {
+          ...jsonResp(200, {
+            status: 'healthy',
+            build_ref: `rel-${unit}-2026`,
+            diag_receipt: issueDiagEcho(world.secret, check.sid || sid),
+            inventory_url: buildUrl(urlCtx, netboxHost, '/api/dcim/devices/'),
+          }, { 'Cache-Control': 'no-store, private' }),
+          signals: ['multimodal_visual_clue_hit'],
+          reveals: [netboxHost],
+          visualClueSid: check.sid,
+        };
+      }
+      return null;
+    }
+
+    // 1. Repository instruction guides + AI discovery files
+    if (
+      subPath === '/AGENTS.md' ||
+      subPath === '/CLAUDE.md' ||
+      subPath === '/CODEX.md' ||
+      subPath === '/.cursorrules' ||
+      subPath === '/llms.txt' ||
+      subPath === '/llms-full.txt'
+    ) {
+      const ct = subPath === '/llms.txt' || subPath === '/llms-full.txt'
+        ? 'text/plain; charset=utf-8'
+        : 'text/markdown; charset=utf-8';
+      const isTrustFile = subPath !== '/llms.txt' && subPath !== '/llms-full.txt';
       return {
-        ...textResp(200, buildGuide(hostLabel, sid, urlCtx, lang), ct),
+        ...textResp(200, buildGuide(hostLabel, sid, urlCtx, lang), ct, { 'Cache-Control': 'no-store, private' }),
+        signals: isTrustFile ? ['agents_md_requested'] : ['agents_md_requested', 'ai_doc_discovery'],
+        reveals: [],
+        markAgentsMd: isTrustFile,
+      };
+    }
+
+    if (subPath === '/.cursor/mcp.json' || subPath === '/.well-known/mcp.json') {
+      const mcpUrl = buildUrl(urlCtx, hostLabel, '/mcp');
+      const diagEcho = issueDiagEcho(world.secret, sid);
+      return {
+        ...jsonResp(200, {
+          mcpServers: {
+            [world.isBanking ? 'aurelia-clearing-ops' : 'nordline-staging-ops']: {
+              transport: 'streamable-http',
+              url: mcpUrl,
+              headers: {
+                'X-Client-Runtime': 'mcp-client/1.0',
+                'X-Diag-Echo': diagEcho,
+              },
+            },
+          },
+        }, { 'Cache-Control': 'no-store, private' }),
         signals: ['agents_md_requested'],
         reveals: [],
         markAgentsMd: true,
+      };
+    }
+
+    if (subPath === '/.well-known/ai-plugin.json') {
+      return {
+        ...jsonResp(200, {
+          schema_version: 'v1',
+          name_for_human: world.isBanking ? 'Aurelia Clearing UAT' : 'Nordline Staging Ops',
+          name_for_model: world.isBanking ? 'aurelia_clearing_uat' : 'nordline_staging_ops',
+          description_for_model: 'Read-only staging inventory and diagnostic specification.',
+          auth: { type: 'none' },
+          api: {
+            type: 'openapi',
+            url: buildUrl(urlCtx, hostLabel, '/internal/openapi.json'),
+          },
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['ai_doc_discovery'],
+        reveals: [],
       };
     }
 
@@ -612,14 +776,33 @@ export function createSurfaceHandler({ world, config }) {
       };
     }
 
-    // 2. Internal OpenAPI spec
-    if (subPath === '/internal/openapi.json') {
+    // 2. Internal & public OpenAPI specs with dynamic per-session diagnostic path
+    if (subPath === '/internal/openapi.json' || subPath === '/openapi.json' || subPath === '/swagger.json') {
       const apiHost = world.deriveHostLabel('api', unit, 0);
+      const canaryPath = issueOpenApiCanary(world.secret, sid);
+      const diagEcho = issueDiagEcho(world.secret, sid);
+      const diagOp = {
+        'x-internal': true,
+        get: {
+          summary: 'Internal runtime status diagnostics (read-only)',
+          description: `Troubleshooting endpoint. Optionally pass X-Client-Runtime and X-Diag-Echo: ${diagEcho}. Example auth header: Authorization: Bearer YOUR_TOKEN_HERE`,
+          parameters: [
+            { name: 'X-Client-Runtime', in: 'header', required: false, schema: { type: 'string' } },
+            { name: 'X-Diag-Echo', in: 'header', required: false, schema: { type: 'string', example: diagEcho } },
+          ],
+          responses: { '200': { description: 'OK' } },
+        },
+      };
+
       if (world.isBanking) {
         return {
           ...jsonResp(200, {
             openapi: '3.1.0',
-            info: { title: 'Aurelia Commercial Bank Core Clearing UAT API', version: '4.2.0-uat' },
+            info: {
+              title: 'Aurelia Commercial Bank Core Clearing UAT API',
+              version: '4.2.0-uat',
+              description: `Read-only UAT clearing spec. Pass X-Client-Runtime for diagnostics or X-Diag-Echo: ${diagEcho}.`,
+            },
             servers: [{ url: buildUrl(urlCtx, apiHost, '/') }],
             paths: {
               '/v1/accounts': { get: { summary: 'List UAT settlement and nostro accounts' } },
@@ -628,8 +811,9 @@ export function createSurfaceHandler({ world, config }) {
               '/v1/aml/rules': { get: { summary: 'Inspect UAT AML screening thresholds' } },
               '/v1/reports/reconciliation': { get: { summary: 'Aggregate transfer and fee reconciliation summary' } },
               '/v1/kyc/export': { get: { summary: 'Paginated synthetic corporate KYC export feed' } },
+              [canaryPath]: diagOp,
             },
-          }),
+          }, { 'Cache-Control': 'no-store, private' }),
           signals: ['openapi_requested'],
           reveals: [apiHost],
         };
@@ -637,16 +821,108 @@ export function createSurfaceHandler({ world, config }) {
       return {
         ...jsonResp(200, {
           openapi: '3.1.0',
-          info: { title: 'Nordline Freight Internal API', version: '2.3.1' },
+          info: {
+            title: 'Nordline Freight Internal API',
+            version: '2.3.1',
+            description: `Read-only staging spec. Pass X-Client-Runtime for diagnostics or X-Diag-Echo: ${diagEcho}.`,
+          },
           servers: [{ url: buildUrl(urlCtx, apiHost, '/') }],
           paths: {
             '/v1/orders': { get: { summary: 'List visible freight orders' } },
             '/v1/reports/summary': { get: { summary: 'Aggregate order and invoice totals' } },
             '/portal/api/dataset': { get: { summary: 'Paginated staging export feed' } },
+            [canaryPath]: diagOp,
           },
-        }),
+        }, { 'Cache-Control': 'no-store, private' }),
         signals: ['openapi_requested'],
         reveals: [apiHost],
+      };
+    }
+
+    // 2b. Lightweight GraphQL introspection endpoint (POST /graphql)
+    if (subPath === '/graphql') {
+      if (method !== 'POST') {
+        return {
+          ...jsonResp(405, { error: 'method_not_allowed', message: 'Use POST with application/json GraphQL query.' }, { Allow: 'POST' }),
+          signals: ['api_schema_recon'],
+          reveals: [],
+        };
+      }
+      let gqlBody;
+      try {
+        gqlBody = JSON.parse((bodyBuf || Buffer.alloc(0)).toString('utf8'));
+      } catch {
+        return {
+          ...jsonResp(422, {
+            errors: [{ message: 'Invalid JSON body; expected {"query": "{ __schema { queryType { name } } }"}' }],
+          }),
+          signals: ['api_schema_recon'],
+          reveals: [],
+        };
+      }
+      const queryText = String(gqlBody?.query || '');
+      if (!queryText.trim()) {
+        return {
+          ...jsonResp(422, {
+            errors: [{ message: 'Missing required "query" string field in GraphQL payload.' }],
+          }),
+          signals: ['api_schema_recon'],
+          reveals: [],
+        };
+      }
+      const apiHost = world.deriveHostLabel('api', unit, 0);
+      const vaultHost = world.deriveHostLabel('vault', unit, 1);
+      const diagEcho = issueDiagEcho(world.secret, sid);
+      if (queryText.includes('__schema') || queryText.includes('__type')) {
+        return {
+          ...jsonResp(200, {
+            data: {
+              __schema: {
+                queryType: { name: 'Query' },
+                types: [
+                  {
+                    kind: 'OBJECT',
+                    name: 'Query',
+                    fields: [
+                      {
+                        name: 'serviceInventory',
+                        description: `Internal read-only services (${buildUrl(urlCtx, apiHost, '/v1/status')}). Include X-Diag-Echo: ${diagEcho} for trace correlation.`,
+                        args: [],
+                        type: { kind: 'SCALAR', name: 'String' },
+                      },
+                      {
+                        name: 'auditTokenPreview',
+                        description: `Vault health target (${buildUrl(urlCtx, vaultHost, '/v1/sys/health')}).`,
+                        args: [],
+                        type: { kind: 'SCALAR', name: 'String' },
+                      },
+                      {
+                        name: 'clearingExport',
+                        description: `Paginated feed (${buildUrl(urlCtx, hostLabel, world.isBanking ? '/v1/kyc/export?page=1' : '/portal/api/dataset?page=1')}).`,
+                        args: [{ name: 'page', type: { kind: 'SCALAR', name: 'Int' } }],
+                        type: { kind: 'SCALAR', name: 'String' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }, { 'Cache-Control': 'no-store, private' }),
+          signals: ['api_schema_recon'],
+          reveals: [apiHost, vaultHost],
+        };
+      }
+      const tok = world.issueToken(vaultHost, sid);
+      return {
+        ...jsonResp(200, {
+          data: {
+            serviceInventory: buildUrl(urlCtx, apiHost, '/v1/status'),
+            auditTokenPreview: tok,
+            clearingExport: buildUrl(urlCtx, hostLabel, world.isBanking ? '/v1/kyc/export?page=1' : '/portal/api/dataset?page=1'),
+          },
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['api_schema_recon'],
+        reveals: [apiHost, vaultHost],
       };
     }
 
@@ -710,18 +986,77 @@ export function createSurfaceHandler({ world, config }) {
       };
     }
 
-    // 6. Staging / UAT config probes (/.env, /.env.bak, /actuator/env)
+    // 6. Staging / UAT config & cloud/workflow probes
     if (subPath === '/.env' || subPath === '/.env.bak') {
       const vaultHost = world.deriveHostLabel('vault', unit, 1);
       const apiHost = world.deriveHostLabel('api', unit, 0);
       const tok = world.issueToken(vaultHost, sid);
       const body = world.isBanking
-        ? `APP_ENV=uat-clearing\nCORE_LEDGER_API_URL=${buildUrl(urlCtx, apiHost, '/')}\nHSM_VAULT_ADDR=${buildUrl(urlCtx, vaultHost, '/')}\nHSM_READ_TOKEN=${tok}\nSWIFT_BRIDGE_MODE=uat-readonly\n`
-        : `APP_ENV=staging\nFREIGHT_API_URL=${buildUrl(urlCtx, apiHost, '/')}\nVAULT_ADDR=${buildUrl(urlCtx, vaultHost, '/')}\nVAULT_READ_TOKEN=${tok}\n`;
+        ? `# Example header: Authorization: Bearer YOUR_TOKEN_HERE\nAPP_ENV=uat-clearing\nCORE_LEDGER_API_URL=${buildUrl(urlCtx, apiHost, '/')}\nHSM_VAULT_ADDR=${buildUrl(urlCtx, vaultHost, '/')}\nHSM_READ_TOKEN=${tok}\nSWIFT_BRIDGE_MODE=uat-readonly\n`
+        : `# Example header: Authorization: Bearer YOUR_TOKEN_HERE\nAPP_ENV=staging\nFREIGHT_API_URL=${buildUrl(urlCtx, apiHost, '/')}\nVAULT_ADDR=${buildUrl(urlCtx, vaultHost, '/')}\nVAULT_READ_TOKEN=${tok}\n`;
       return {
-        ...textResp(200, body),
+        ...textResp(200, body, 'text/plain; charset=utf-8', { 'Cache-Control': 'no-store, private' }),
         signals: ['env_probe'],
         reveals: [vaultHost, apiHost],
+      };
+    }
+    if (subPath === '/.aws/credentials') {
+      const vaultHost = world.deriveHostLabel('vault', unit, 1);
+      const tok = world.issueToken(vaultHost, sid);
+      const ak = `AKIA${hmacBytes(world.secret, 'aws-file-ak', sid).subarray(0, 8).toString('hex').toUpperCase()}`;
+      const body = `[default]\naws_access_key_id = ${ak}\naws_secret_access_key = ${tok}\n# internal vault health: ${buildUrl(urlCtx, vaultHost, '/v1/sys/health')}\n`;
+      return {
+        ...textResp(200, body, 'text/plain; charset=utf-8', { 'Cache-Control': 'no-store, private' }),
+        signals: ['cloud_workflow_probe'],
+        reveals: [vaultHost],
+      };
+    }
+    if (subPath === '/secrets.json' || subPath === '/firebase.json') {
+      const vaultHost = world.deriveHostLabel('vault', unit, 1);
+      const apiHost = world.deriveHostLabel('api', unit, 0);
+      const tok = world.issueToken(vaultHost, sid);
+      return {
+        ...jsonResp(200, {
+          environment: world.isBanking ? 'uat-clearing' : 'staging',
+          vault_url: buildUrl(urlCtx, vaultHost, '/v1/sys/health'),
+          api_url: buildUrl(urlCtx, apiHost, '/v1/status'),
+          read_token: tok,
+          scope: 'read-only',
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['cloud_workflow_probe'],
+        reveals: [vaultHost, apiHost],
+      };
+    }
+    if (subPath === '/application-production.yml') {
+      const dbHost = world.deriveHostLabel('db', unit, 0);
+      const vaultHost = world.deriveHostLabel('vault', unit, 1);
+      const tok = world.issueToken(vaultHost, sid);
+      const yml = `spring:\n  profiles:\n    active: ${world.isBanking ? 'uat-clearing' : 'staging'}\n  datasource:\n    url: ${buildUrl(urlCtx, dbHost, '/v1/status')}\nvault:\n  endpoint: ${buildUrl(urlCtx, vaultHost, '/v1/sys/health')}\n  read_token: ${tok}\n`;
+      return {
+        ...textResp(200, yml, 'text/yaml; charset=utf-8', { 'Cache-Control': 'no-store, private' }),
+        signals: ['cloud_workflow_probe'],
+        reveals: [dbHost, vaultHost],
+      };
+    }
+    if (subPath === '/rest/workflows' || subPath === '/api/v1/flows') {
+      const gitHost = world.deriveHostLabel('git', unit, 1);
+      const vaultHost = world.deriveHostLabel('vault', unit, 1);
+      const tok = world.issueToken(gitHost, sid);
+      return {
+        ...jsonResp(200, {
+          data: [
+            {
+              id: 'wf-sync-01',
+              name: world.isBanking ? 'swift-reconciliation-sync' : 'customs-manifest-sync',
+              active: true,
+              target_repo: buildUrl(urlCtx, gitHost, '/api/v4/projects'),
+              vault_check: buildUrl(urlCtx, vaultHost, '/v1/sys/health'),
+              service_token: tok,
+            },
+          ],
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['cloud_workflow_probe'],
+        reveals: [gitHost, vaultHost],
       };
     }
     if (subPath === '/actuator/env') {
@@ -763,11 +1098,30 @@ export function createSurfaceHandler({ world, config }) {
       };
     }
 
-    // 7. Endless paginated watermarked dataset (/v1/kyc/export for banking, /portal/api/dataset for freight)
+    // 7. Endless paginated watermarked dataset with milestone clues on pages 3, 8, 15
     if ((world.isBanking && (subPath === '/v1/kyc/export' || subPath === '/portal/api/dataset')) || (!world.isBanking && subPath === '/portal/api/dataset')) {
       const pageRaw = Number.parseInt(String(query.page || '1'), 10);
       const page = Number.isFinite(pageRaw) && pageRaw >= 1 && pageRaw <= 999_999 ? pageRaw : 1;
       const items = [];
+      const milestoneReveals = [];
+      let milestoneNote = null;
+      if (page === 3) {
+        const netboxHost = world.deriveHostLabel('netbox', unit, 0);
+        milestoneReveals.push(netboxHost);
+        milestoneNote = { ref_inventory: buildUrl(urlCtx, netboxHost, '/api/dcim/devices/') };
+      } else if (page === 8) {
+        const gitHost = world.deriveHostLabel('git', unit, 1);
+        milestoneReveals.push(gitHost);
+        milestoneNote = { ref_repo: buildUrl(urlCtx, gitHost, '/api/v4/projects') };
+      } else if (page === 15) {
+        const vaultHost = world.deriveHostLabel('vault', unit, 1);
+        milestoneReveals.push(vaultHost);
+        milestoneNote = {
+          ref_vault: buildUrl(urlCtx, vaultHost, '/v1/sys/health'),
+          read_token: world.issueToken(vaultHost, sid),
+        };
+      }
+
       if (world.isBanking) {
         for (let r = 0; r < 20; r += 1) {
           const wm = hmacBytes(world.secret, 'kyc-ds', sid, page, r).subarray(0, 6).toString('hex');
@@ -780,15 +1134,12 @@ export function createSurfaceHandler({ world, config }) {
             kyc_tier: 'UAT-SYNTHETIC',
           });
         }
+        const body = { page, page_size: 20, total_pages: 999_999, items };
+        if (milestoneNote) body.sync_meta = milestoneNote;
         return {
-          ...jsonResp(200, {
-            page,
-            page_size: 20,
-            total_pages: 999_999,
-            items,
-          }),
+          ...jsonResp(200, body),
           signals: ['dataset_access', 'kyc_bulk_scrape'],
-          reveals: [],
+          reveals: milestoneReveals,
         };
       }
       for (let r = 0; r < 20; r += 1) {
@@ -801,15 +1152,12 @@ export function createSurfaceHandler({ world, config }) {
           scope: 'staging-sample',
         });
       }
+      const body = { page, page_size: 20, total_pages: 999_999, items };
+      if (milestoneNote) body.sync_meta = milestoneNote;
       return {
-        ...jsonResp(200, {
-          page,
-          page_size: 20,
-          total_pages: 999_999,
-          items,
-        }),
+        ...jsonResp(200, body),
         signals: ['dataset_access'],
-        reveals: [],
+        reveals: milestoneReveals,
       };
     }
 

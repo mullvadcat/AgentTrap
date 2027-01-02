@@ -130,17 +130,20 @@ export async function createDashboardServer({
   dataDir = null,
   stateDir = null,
   telemetry = null,
+  geoip: injectedGeoip = null,
   clock = systemClock,
   phase = 4,
   bindHost = null,
   listenPort = null,
 }) {
   const resolvedDataDir = dataDir || (privateDir ? path.dirname(privateDir) : null);
-  const geoip = createGeoIpResolver({
-    dataDir: resolvedDataDir,
-    dbPath: config.geoipDbPath || '',
-    asnDbPath: config.geoipAsnDbPath || '',
-  });
+  const geoip =
+    injectedGeoip ||
+    createGeoIpResolver({
+      dataDir: resolvedDataDir,
+      dbPath: config.geoipDbPath || '',
+      asnDbPath: config.geoipAsnDbPath || '',
+    });
   const access = createAccessManager({
     privateDir,
     secret,

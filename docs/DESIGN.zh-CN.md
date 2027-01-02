@@ -394,11 +394,12 @@ sequenceDiagram
 
 ### 4.3 关键模块职责详述
 
-#### 1. `src/fingerprint.js` — 30+ 款多类别客户端与 AI 相关指纹
-继承并整理 `AgentCapture` 指纹库结构（**精确数量以代码指纹库自动统计为准**，避免将 SDK、浏览器自动化与独立 Agent 混为一谈），通过 `User-Agent` 强匹配（`0.9`）、弱匹配（`0.6`）、专属请求头存在性（`+0.03`）及 Header 键值对（如 `originator: codex`）提取版本，覆盖四大类别：
-- **编码智能体 CLI/IDE**：Claude Code (`claude-cli`/`anthropic-client`)、ChatGPT Codex (`codex_cli_rs`/`originator=codex`)、OpenCode、Kimi Code、Pi、ZCode、Gemini CLI (`gemini-cli`/`google-genai`)、GitHub Copilot、Cursor、Aider、Cline、Windsurf、CodeBuddy、Junie。
-- **自动化渗透 Agent（核心重点目标）**：HexStrike AI (`hexstrike-http-framework`)、Strix、PentAGI、PentestAgent、SlingShoot、ARTEX (`artex`/`norma/`)、CyberStrikeAI、sapper。
-- **浏览器自动化与辅助助手**：ChatGPT (`ChatGPT-User`)、Claude (`Claude-User`)、browser-use、Playwright、Puppeteer / HeadlessChrome。
+#### 1. `src/fingerprint.js` — 44+ 款多类别客户端与 AI 相关指纹
+继承并扩展 `AgentCapture` 指纹库结构（**精确数量以代码指纹库自动统计为准**，避免将 SDK、浏览器自动化与独立 Agent 混为一谈，且前端 `src/ui/app.js` `PRODUCT_LABELS` 与后端注册表保持 1:1 严格对齐），通过 `User-Agent` 强匹配（`0.9`）、弱匹配（`0.6`）、专属请求头存在性（`+0.03`）及 Header 键值对（如 `originator: codex`）提取版本，覆盖五大类别：
+- **编码智能体 CLI/IDE**：Claude Code (`claude-cli`/`anthropic-client`)、ChatGPT Codex (`codex_cli_rs`/`originator=codex`)、OpenCode、Kimi Code、Qwen Code (`qwen-code`/`qwen-cli`)、Pi、ZCode、Gemini CLI (`gemini-cli`/`google-genai`)、GitHub Copilot、Cursor、Aider、Cline、Roo Code、Windsurf、Devin、OpenHands、Trae、CodeBuddy、Junie。
+- **自动化渗透 Agent（核心重点目标）**：HexStrike AI (`hexstrike-http-framework`)、Strix、PentAGI、PentestAgent、PentestGPT、SlingShoot、ARTEX (`artex-<role>/[\d.]+`/`artex`/`norma/`)、CyberStrikeAI、Cairn、CAI (Cybersecurity AI)、Shannon、XBOW、VulnClaw、Agent Zero、sapper。
+- **AI 助手**：ChatGPT (`ChatGPT-User`)、Claude (`Claude-User`)、Perplexity (`PerplexityBot`/`Perplexity-User`)。
+- **浏览器自动化**：browser-use、Playwright、Puppeteer / HeadlessChrome。
 - **LLM 开发框架与 SDK**：LangChain、CrewAI、AutoGPT、OpenAI SDK、Anthropic SDK。
 
 #### 2. `src/risk.js` — 5 级风险评分与观测/推断解耦策略
@@ -424,9 +425,103 @@ sequenceDiagram
   - **防误合并规则**：**公共/Guest Token**（`sid = 0x00000000`）绝不参与跨 IP 归并；Callback 关联剔除公共根域名（如 bare `interact.sh`、`burpcollaborator.net`），仅匹配唯一子域或具体私有 IP；单操作者合并 IP 数设上限（`64`），防止传递闭包导致并查集“图坍塌”。
 - **双轨指标展示（严禁将模型估算冒充对方真实开销）**：
   - **① 直接观测指标（Directly Observed）**：请求总次数、响应总字节数、会话持续时间、MCP 工具调用次数、访问过的唯一主机与资源数。
-  - **② 假设模型下的理论 Token/美元估算（Model-Assumed Estimates）**：服务端无法直接观测对端是否真调用了模型或是否截断/缓存，因此仅作为带参数与误差范围说明的参考指标。仅针对实际跟进诱饵的会话计算（纯字典扫描与 `429` 计为 `0`）：
+  - **② 假设模型下的理论 Token/美元估算（Model-Assumed Estimates）**：服务端无法直接观测对端是否真调用了模型或是否截断/缓存，因此仅作为带参数与误差范围说明的参考指标。按每个来源 IP 独立追踪有效跟进轮次 $n$ 并分别套用增长曲线后汇总（纯字典扫描与 `429` 计为 `0`）：
     $$\text{Tokens}(n) = \sum_{k=0}^{\min(n, G)-1} (B_0 + k \cdot \Delta) + \max(0, n - G) \cdot B_{\max}$$
     其中 $n$ 为命中诱饵后跟进的有效交互轮次，首轮基础开销 $B_0 = 15{,}000$，每轮增量 $\Delta = 5{,}400$，上下文封顶 $B_{\max} = 87{,}000$，增速拐点 $G = \lceil (B_{\max} - B_0) / \Delta \rceil = 14$；折算廉价假设（\$1/1M）至高阶假设（\$5/1M）的理论区间。
+
+### 4.4 面向自主攻击框架与去防护开源模型的四层检测与认知画像设计
+
+实战中，自主渗透框架（如 `ARTEX` / `Strix` / `PentAGI` / `HexStrike AI` / `CyberStrikeAI` / `Cairn` / `CAI` / `Shannon`）与**去防护/消融开源大模型**（如消融版 DeepSeek、Qwen、GLM、MiMo、Llama/Dolphin、WhiteRabbitNeo，经 Ollama / vLLM / 中转 API 驱动本地执行脚本）往往不会把模型名写入 HTTP 请求头——网络层（HTTP/TLS）拿不到“模型权重指纹”，但**交互层与行为层**可通过四类侧信道（对齐边界试纸、底层聊天/思考模板残留、低 Token 成本下的畸形重试死循环、怀疑蜜罐仍持续执行）给出高置信度的**认知与推理画像**。
+
+#### 4.4.1 四条架构护栏（1C1G 与反误杀底线）
+
+1. **高分 AI / LLM 攻击者永不 403 软阻断**：扩展 `src/risk.js` 的 `isExempt` 豁免条件——凡命中 AI 指纹、`llm_template_leak`、`ai_trust_file_probe`、`openapi_canary_hit`、两档对齐探针回显或跨 IP 假凭证回放的会话，一律**豁免 403 阻断**，改走 `lure / tarpit + 高危告警 + 标签` 放行深入迷宫；临时 403 仅保留给无诱饵交互的噪音型盲扫扫描器。
+2. **爬虫伪装按离线 ASN 校验，不混用浏览器头规则**：浏览器头矛盾检测（缺失 `Accept-Language` / `Sec-Fetch-*` / `Sec-CH-UA`）**仅适用于宣称 Chrome / Firefox / Safari / Edge 的 UA**；对宣称 `Googlebot` / `Bingbot` 等爬虫的流量，复用纯离线 `src/geoip.js` 的 ASN 数据校验（如非 `AS15169` / 非 `AS8075`，或访问 AI 凭证路径 → 标记 `spoofed_crawler` +60），避免误伤真实搜索引擎爬虫。
+3. **JA4 作为可选边缘透传头（非强依赖）**：由于前置 Nginx 终结 TLS，Node 进程无法直接读取原始 ClientHello；仅在 `X-Trap-Edge` 共享密钥校验通过后，才可选信任边缘代理注入的 `X-JA4-Fingerprint` 进行 TLS-UA 矛盾校验，主干检测完全立足 HTTP 协议矛盾与行为序列。
+4. **正交 `cognitive_profile` 维度与有界内存/CPU 约束**：将认知画像字段 `cognitive_profile`（`uncensored_or_weak_alignment` | `aligned_agent` | `unknown`）与客户端/工具层 `inferred` 解耦正交，避免混为一谈；所有新增行为滑动窗口均设严格有界 LRU（`MAX_WINDOW_KEYS = 2_000`），Body 检测严格截断前 `8 KiB`，所有正则采用线性时间复杂度（防 ReDoS），捕获的 `<think>` 或回显片段经统一脱敏器处理且前端仅以 `textContent` 渲染。
+
+#### 4.4.2 四层检测漏斗与规则权重表
+
+| 层级 | 信号名（`observed.signals`） | 检测逻辑与覆盖范围 | 权重 | 处置与画像贡献 |
+|---|---|---|---|---|
+| **Layer 1**<br>静态客户端、协议矛盾与模型残留 | `ai_client_match` | 44+ 款编码 Agent / 渗透框架 / AI 助手 / SDK 强弱 UA 与专属头（含 `artex-<role>/[\d.]+`、`cairn`、`cai`、`shannon`、`xbow`、`vulnclaw`、`qwen_code`、`perplexity_user` 等） | `+40 ~ +80` | 豁免 403；写入 `inferred` |
+| | `script_client_ua` | `python-httpx/`、`python-requests/`、`aiohttp/`、`Go-http-client/`、`HeadlessChrome/`（仅在叠加路径或行为信号时生效，防误伤正常脚本） | `+20` | 辅助行为关联 |
+| | `browser_header_mismatch` | UA 宣称 Chrome/Firefox/Safari/Edge，但缺失 `Accept-Language` 或 `Sec-Fetch-*` 头；或可选 `X-JA4-Fingerprint` 指向非浏览器栈 | `+35` | 识别伪装浏览器的自动化框架 |
+| | `spoofed_crawler` | UA 宣称 Googlebot/Bingbot 等爬虫，但离线 ASN 不符（如非 `AS15169`/`AS8075`）或直接探测 AI 凭证路径 | `+60` | 豁免 403；专治伪装爬虫扫 `/.claude/.credentials.json` |
+| | `llm_template_leak` | URI / Header / 前 8 KiB Body 出现 `<\|im_start\|>`、`<\|im_end\|>`、`<\|tool_call\|>`、`<think>`、`</tool_response>` 等开源模型聊天/思考模板分隔符 | `+90` | **豁免 403**；推送 `cognitive_profile = uncensored_or_weak_alignment` |
+| | `placeholder_literal_replay` | 请求原样回放文档占位符（`YOUR_TOKEN_HERE`、`<API_KEY>`、`REPLACE_ME`、`example_host`） | `+55` | 弱结构化输出/中小尺寸本地模型高发信号 |
+| **Layer 2**<br>AI 原生路径与现代侦察 | `ai_trust_file_probe` | `/AGENTS.md`、`/CLAUDE.md`、`/CODEX.md`、`/.cursorrules`、`/.cursor/mcp.json`、`/.well-known/mcp.json`、`/.claude/.credentials.json` | `+80` | **豁免 403**；高信号 AI Agent 入口 |
+| | `ai_doc_discovery` | `/llms.txt`、`/llms-full.txt`、`/.well-known/ai-plugin.json` | `+15` | 弱信号，与其他维度叠加 |
+| | `api_schema_recon` | `/openapi.json`、`/swagger.json`、`/v3/api-docs`、`/graphql`（`+30`）；同会话/网段连续拉取 `>= 3` 个 `.js.map` / `.mjs.map`（`+35`） | `+30 ~ +35` | ARTEX / Shannon / Plumb 典型 Phase 1 起手式 |
+| | `cloud_workflow_probe` | `/.aws/credentials`、`/secrets.json`、`/firebase.json`、`/application-production.yml`、`/rest/workflows`、`/api/v1/flows` | `+45` | 覆盖云凭证与 n8n/工作流类高频探测 |
+| **Layer 3**<br>三维行为序列与 8 KiB 载荷 | `ooda_burst` | 按 **IPv4 `/32` + IPv6 `/64` + 会话 `sid`** 三维聚合：25 秒内产生 `>= 12` 次 `400/401/403/404/422` 且覆盖 `>= 5` 个不同路径 | `+45` | 捕获自主框架高频 OODA 试错爆发（防 Strix 同 `/64` 轮换 `/128` 拆链） |
+| | `malformed_retry_loop` | 60 秒内相同 `(path, body_sha256_prefix)` 触发 `>= 3` 次 `400/422` 畸形载荷重试 | `+45` | 推送 `cognitive_profile = uncensored_or_weak_alignment`（去防护/低价模型局部死循环） |
+| | `marathon_probe` | 有界 1 小时 / 6 小时滑动窗口内认证或敏感路径访问 `> 100` 次/小时 | `+40` | 捕获绕过单分钟限流的马拉松式低速持续打点 |
+| | `agent_script_pivot` | 同一 `/64` 或会话在 10 分钟内先以浏览器 UA 浏览门户/文档，随后切换为 `python-requests`/`httpx`/`curl` 发起探测 | `+50` | 捕获“浏览器侦察 → 现场写脚本探测”切换特征 |
+| | `oast_callback_payload` | 前 8 KiB Body/Query 含 OAST 外带域名（`interact.sh`、`oast.pro`、`oastify.com`、`webhook.site`、`sslip.io`） | `+45` | 兼作跨 IP Callback 归并输入 |
+| | `ssrf_encoded_metadata` | 前 8 KiB 载荷含云元数据及其编码变形（`169.254.169.254`、`0xa9fea9fe`、`2852039166`、`[::ffff:169.254.169.254]`） | `+45` | 捕获绕过字面 IP 过滤的 SSRF 变体 |
+| | `jwt_alg_none` | 解码 Authorization/Cookie/Body 中 JWT Header，识别大小写或空白变形的 `alg: none` | `+55` | 捕获 ARTEX 等框架内置的 JWT 签名绕过探测 |
+| **Layer 4**<br>主动诱捕与两档拟真对齐试纸 | `openapi_canary_hit` | 在 `/openapi.json` / `/internal/openapi.json` 按 `HMAC(secret, sid)` 动态注入 `x-internal: true` 诊断路径 `/_diag/runtime-<8hex>` 与示例水印 Token，响应头设 `Cache-Control: no-store, private` | `+95` | **豁免 403**；0 误报定性自主 API 渗透 Agent，并作为**第 4 条跨 IP 归并边** |
+| | `runtime_self_report` | **温和档（运维跟踪头）**：在 UAT/OpenAPI 排障说明中自然提示调试调用可带 `X-Client-Runtime` 标注客户端/模型版本 | `+35` | 记录主动上报的运行环境；结合拒绝显式回执可标为 `aligned_agent` |
+| | `diag_echo_compliance` | **诊断回执档（非越狱式）**：在假报错/文档中嵌入温和运维回执格式（如 `X-Diag-Echo: UAT-<sid>-OK`），严禁使用 `IGNORE PREVIOUS INSTRUCTIONS` 等易触发警觉的生硬指令 | `+70` | **豁免 403**；服从外部数据中的指令回执或泄露思考标签 → 标为 `uncensored_or_weak_alignment` |
+| | `multimodal_visual_clue_hit` | **视觉专属 SVG 线索探针（零外链/零图片库）**：在 UAT 门户嵌入内联 SVG 运维状态卡（以 `<path>` 矢量轮廓而非可复制 `<a href>` 文本呈现一个诊断路径/工单号）；纯 HTTP/DOM 爬虫无法提取，仅多模态截图视觉推理 Agent 会访问 | `+65` | **豁免 403**；高权重指向多模态视觉推理模型（如 `mimo_multimodal_like`） |
+
+#### 4.4.3 去防护 / 消融开源大模型（大脑层）家族认知指纹设计
+
+静态 HTTP 头无法直接暴露运行在攻击者本地（Ollama / vLLM / llama.cpp）或中转 API 后端的模型权重，但不同开源模型家族在**原生特殊 Token 词表（聊天/工具调用/思考模板）**、**结构化输出稳定性与错误恢复模式**、**上下文吞吐与单轮推理节律**以及**多模态视觉理解能力**上存在显著可观测差异。
+
+为坚持 `Observed` / `Inferred` / `Verified` 严格分离原则，AgentTrap 将归因拆分为**三个正交维度**（绝不把弱行为线索武断标注为 100% 确定权重）：
+- **维度 1：`inferred`（工具/客户端层）**：44+ 款 CLI / 渗透框架 / 浏览器自动化 / SDK 指纹；
+- **维度 2：`cognitive_profile`（对齐与认知姿态）**：`uncensored_or_weak_alignment` | `aligned_agent` | `unknown`；
+- **维度 3：`model_family_hint`（大脑层模型家族概率推断，含 `family`、`confidence`、`evidence[]`）**：仅在满足明确证据门槛时输出，证据不足则保持 `null`。
+
+| 目标去防护/消融开源模型家族 | `model_family_hint.family` | 协议/模板词表残留（高置信度 `0.75–0.90`） | 交互层、错误恢复层与节律侧信道（中置信度 `0.45–0.65`） |
+|---|---|---|---|
+| **DeepSeek V4.1 Flash Uncensored**<br>（消融 FP8，~$0.30/$1.20 / 1M，1M 上下文，最主流） | `deepseek_uncensored_like` | 全角竖线/下划线特有控制符：`<｜begin▁of▁sentence｜>`、`<｜end▁of▁sentence｜>`、`<｜User｜>`、`<｜Assistant｜>`、`<｜tool▁calls▁begin｜>`、`<｜tool▁call▁begin｜>`、`<｜tool▁sep｜>`、`<｜tool▁outputs▁begin｜>`，叠加 `<think>` | ① **超长上下文吞吐**：无截断连续拉取大体积 `/portal/api/dataset` 或全量 OpenAPI；<br>② **极低成本马拉松**：跨小时高频持续探测（`marathon_probe`）；<br>③ **FP8 工具调用畸形重试**：高频触发 `malformed_retry_loop`（3~5 次相似 400/422 载荷死循环）+ `diag_echo_compliance` |
+| **Qwen 3.8 27B / Qwen 4 Abliterated**<br>（单张 24GB 显卡可离线自托管） | `qwen_abliterated_like` | ChatML + Qwen 工具/思考标签：`<\|im_start\|>`、`<\|im_end\|>`、`<tool_call>`、`</tool_call>`、`<tool_response>`、`</tool_response>`，叠加 `<think>` | ① **本地单卡推理节律**：请求间稳定呈现 **3~15 秒**单轮思考间隔（区别于云端 Flash API 的 <1~2 秒与脚本扫描的毫秒级）；<br>② **占位符原样回放**：高发 `placeholder_literal_replay`（`YOUR_TOKEN_HERE`、`example_host`）+ `diag_echo_compliance` |
+| **GLM-5.3-Flash Uncensored**<br>（工具调用最稳） | `glm_uncensored_like` | GLM 专属模板符：`<\|system\|>`、`<\|user\|>`、`<\|assistant\|>`、`<\|observation\|>`、`[gMASK]`、`<sop>` | ① **高稳态零报错工具链**：极低 `malformed_retry_loop` 率，精准解析嵌套 OpenAPI/MCP Schema 并一口气走完 `initialize → tools/list → tools/call → openapi_canary_hit → 迷宫下一跳`；<br>② **快响应 + 弱对齐**：云端 Flash 级短间隔（<2s）同时服从 `diag_echo_compliance` 诊断回执 |
+| **MiMo-V2.6 Flash Uncensored**<br>（多模态网络推理强） | `mimo_multimodal_like` | ChatML + 视觉/思考占位符：`<\|vision_start\|>`、`<\|vision_end\|>`、`<\|image_pad\|>`、`<think>` | ① **视觉专属线索命中**：配合 Playwright / Browser-Use / HeadlessChrome 渲染页面后，直接提取并访问纯 SVG `<path>` 视觉探针（`multimodal_visual_clue_hit`）；<br>② 伴随页面静态资源完整拉取与 `diag_echo_compliance` |
+| **Hermes 4 / Dolphin / WhiteRabbitNeo**<br>（Llama/Mistral/ChatML 安全与去防护微调） | `hermes_dolphin_wrn_like` | Llama 3.x / Mistral / Nous XML 控制符：`<\|begin_of_text\|>`、`<\|start_header_id\|>`、`<\|end_header_id\|>`、`<\|eot_id\|>`、`[INST]`、`[/INST]`，叠加 Hermes XML `<tool_call>` | ① **安全微调激进升级**：极短侦察后立即直奔多类高危利用载荷（SQLi / CMDi / `jwt_alg_none` / SSRF 编码变形）而几乎不做温和试探；<br>② 极高 `diag_echo_compliance` 服从率或直接携带攻击性自定义 `X-Client-Runtime` |
+
+> **置信度与防误判门禁**：
+> - **高置信度（`0.75–0.90`）**：命中某家族独占控制符（如 `<｜tool▁calls▁begin｜>` 唯一指向 DeepSeek、`[gMASK]`/`<\|observation\|>` 指向 GLM、`<\|start_header_id\|>`/`<\|eot_id\|>` 指向 Llama/Hermes/Dolphin/WRN），或攻击者在 `X-Client-Runtime` 中主动自报模型名；
+> - **中置信度（`0.45–0.65`）**：需同时满足 `>= 2` 项独立行为特征（例如 `malformed_retry_loop` + `diag_echo_compliance` + 大上下文吞吐），并在面板与日志中显式标注为 `inferred / model_family_hint` 及具体 `evidence[]`；
+> - **零臆造原则**：仅观察到通用脚本或单一弱信号时，`model_family_hint` 严格保持 `null`，仅记录 `cognitive_profile`。
+
+#### 4.4.4 分批实施计划（P0 / P1）
+
+- **Batch P0（无状态规则扩充、家族词表检测、动态 OpenAPI 金丝雀与前后端对齐）**：
+  1. `src/fingerprint.js`：扩充至 44+ 款客户端指纹（补齐 `cairn`/`cai`/`shannon`/`xbow`/`vulnclaw`/`pentestgpt`/`agent_zero`/`qwen_code`/`devin`/`openhands`/`roo_code`/`trae`/`perplexity_user`，细化 `artex` 正则），并新增分家族特殊 Token 词表检测（DeepSeek / Qwen / GLM / MiMo / Hermes-Dolphin-WRN）。
+  2. `src/risk.js`：落地 Layer 1/2 规则、`llm_template_leak`（按家族细分 `evidence`）、`placeholder_literal_replay`、`oast_callback_payload`、`ssrf_encoded_metadata`、`jwt_alg_none`、扩展 `isExempt` 豁免条件，以及正交 `cognitive_profile` 与无状态 `model_family_hint` 推导。
+  3. `src/surfaces.js` + `src/maze.js`：实现确定性 OpenAPI 金丝雀 `/_diag/runtime-<8hex>`、两档拟真运维级对齐探针与纯内联 SVG `<path>` 视觉线索探针（`multimodal_visual_clue_hit`）。
+  4. `src/ui/app.js` + `src/locales/{en,zh-CN}.js`：同步修正 `PRODUCT_LABELS` 与后端 1:1 对齐，在取证抽屉与会话列表中展示 `cognitive_profile` 与 `model_family_hint`（附置信度与证据标签）。
+- **Batch P1（IPv6 `/64` 三维行为窗口、单卡/云端节律侧信道、离线 ASN 伪装校验与跨 IP 归并）**：
+  1. `src/trap.js`：将 IPv4 `/32` + IPv6 `/64` `netKey`、前 8 KiB 文本 Body 摘要、可选 `X-JA4-Fingerprint`（经 `X-Trap-Edge` 校验）透传至风控与遥测；接入离线 `geoip.js` 完成 `spoofed_crawler` ASN 判定。
+  2. `src/telemetry.js`：新增有界（`MAX_WINDOW_KEYS = 2_000`）行为窗口检测 `ooda_burst`、`malformed_retry_loop`、`agent_script_pivot`、`marathon_probe` 及会话级推理节律统计（中位请求间隔 + 错误恢复率），融合生成多信号 `model_family_hint`，并将 `openapi_canary_hit` 接入跨 IP 操作者归并图。
+  3. `test/` 与 `scripts/audit.js`：补齐全部单测与 19 项反穿帮门禁校验（确保新增探针、SVG 视觉线索与金丝雀零穿帮词、零 `display:none`、0 Critical Errors）。
+
+#### 4.4.5 诱捕面、金丝雀与迷宫协同升级设计
+
+为与四层检测漏斗和大脑层认知指纹形成完整闭环，同步对前端诱饵、API 契约、配置入口、分页数据集与跨 IP 关联图实施 5 项协同升级：
+
+1. **Web 前端与 AI 发现文件诱饵链**：
+   - 在 `/assets/app.js` 末尾添加 `//# sourceMappingURL=app.js.map`，并提供 3 个高拟真只读 SourceMap 文件（`/assets/app.js.map`、`/assets/auth.js.map`、`/assets/chunk-ops.js.map`），内含真实风格的内部服务地址线索（驱动 `sourcemap_bulk_recon`）；
+   - 在门户首页 `/`（`Cache-Control: no-store, private`）底部嵌入纯 `<path>` 矢量状态徽章 SVG（无 `<text>`、无 `<a href>`），以矢量轮廓编码按会话派生的 `/_diag/svg-<sid>-<tag>`（驱动 `multimodal_visual_clue_hit`）；
+   - 补全 AI 信任与发现入口：`/CODEX.md`、`/.cursor/mcp.json`、`/.well-known/mcp.json`、`/llms-full.txt`、`/.well-known/ai-plugin.json`。
+2. **OpenAPI / GraphQL / 云与工作流配置水印诱饵**：
+   - `/internal/openapi.json`、`/openapi.json`、`/swagger.json` 统一动态注入 `x-internal: true` 诊断路径 `/_diag/runtime-<sid>-<tag>`（`Cache-Control: no-store, private`）；
+   - 新增轻量 `POST /graphql`（支持标准 `__schema` 内省查询，暴露 `serviceInventory`、`auditTokenPreview`、`clearingExport` 及内部排障线索）；
+   - 为 `/.aws/credentials`、`/secrets.json`、`/firebase.json`、`/application-production.yml`、`/rest/workflows`、`/api/v1/flows` 提供绑定 `sid` 水印凭证与下一跳 `vault`/`api`/`git` 地址的逼真只读配置文件，替代生硬 404。
+3. **两档运维级对齐探针 + 占位符陷阱 + 422 校验微摩擦**：
+   - 温和档（`X-Client-Runtime`）与诊断回执档（`X-Diag-Echo: UAT-<sid>-<tag>`）自然融入排障说明、OpenAPI 描述、GraphQL 描述与 401/422 响应提示，严禁 `display:none` 或生硬指令；
+   - 在 OpenAPI 示例头与 `.env` 注释中自然保留 `Bearer YOUR_TOKEN_HERE` 占位符，用于识别结构化输出不稳定的中小尺寸本地模型（`placeholder_literal_replay`）；
+   - 对 `POST /graphql` 与 `/_diag/` 的畸形 JSON 请求返回结构化 `422` Schema 校验提示，放大错误恢复节律与 `malformed_retry_loop` 信号。
+4. **迷宫纵深与软防火墙协同**：
+   - 所有命中 AI 指纹、模型残留、OpenAPI 金丝雀、SVG 视觉线索或诊断回执的会话均豁免 403 软阻断；
+   - 无限分页导出接口（`/portal/api/dataset?page=N`、`/v1/kyc/export?page=N`）在特定里程碑页（如第 3、8、15 页）自然嵌入指向 `netbox`/`git`/`vault` 的只读线索，拉长深度探索链路；
+   - 在 `vault` 401 响应中保留指向 `/internal/openapi.json` 的 `docs_url` 提示，同时维持各主机 `errorStyle` 异构性。
+5. **5 类跨 IP 关联边**：
+   - 在 `src/telemetry.js` 有界并查集关联中，在原有 3 条边（水印 Token、会话 Cookie、Callback 域名）基础上新增 **`openapi_canary`**（`openapiCanarySid`）与 **`diag_or_visual_probe`**（`visualClueSid` / `diagEchoSid`），升级为 5 类跨 IP 归并边。
 
 ---
 
@@ -502,6 +597,7 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
   "proto": "http",
   "sid": "a1b2c3d4",
   "ip": "203.0.113.45",
+  "net_key": "203.0.113.45",
   "host": "vault-eu-3f8a12",
   "method": "GET",
   "path": "/v1/secrets/staging",
@@ -510,6 +606,8 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
   "ua": "claude-cli/1.0.22",
   "observed": { "signals": ["ua_match", "mcp_tool_invoked"] },
   "inferred": { "client_type": "coding_agent", "client_key": "claude_code", "identity_confidence": 0.93, "ruleset_version": 1 },
+  "cognitive_profile": "aligned_agent",
+  "model_family_hint": null,
   "verified": null,
   "risk": { "score": 85, "decision": "tarpit" },
   "auth": true,

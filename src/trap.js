@@ -11,17 +11,138 @@ import { createMazeHandler, renderNginxErrorHtml } from './maze.js';
 import { sanitizeHeaderValue, truncateUtf8 } from './redactor.js';
 import { createRiskEngine } from './risk.js';
 import { createAllowlistedEventRecord } from './storage.js';
-import { createSurfaceHandler, verifyAuditCode } from './surfaces.js';
+import { createSurfaceHandler, verifyAuditCode, verifyDiagEcho } from './surfaces.js';
 import { ALL_COOKIE_NAMES } from './world.js';
 
 const MAX_BUCKETS = 15_000;
 const MAX_SESSIONS = 3_000;
+const MAX_WINDOW_KEYS = 2_000;
 const PER_CLIENT_MAX_ACTIVE = 30;
 const LEGACY_SID_COOKIE = '_nl_rid';
 const EMBEDDED_SID_RE = /^([0-9a-f]{8})(?:\.[0-9a-f]{24})?$/i;
 const CALLBACK_URL_RE = /https?:\/\/([a-z0-9](?:[a-z0-9.-]{1,126}[a-z0-9])?)(?::\d+)?/i;
 const VELOCITY_WINDOW_MS = 10_000;
 const RATE_FLUSH_INTERVAL_MS = 60_000;
+const OODA_WINDOW_MS = 25_000;
+const RETRY_WINDOW_MS = 60_000;
+const PIVOT_WINDOW_MS = 600_000;
+const MARATHON_WINDOW_MS = 3_600_000;
+const SOURCEMAP_RE = /\.m?js\.map$/i;
+const SENSITIVE_PATH_RE = /^\/(?:login|auth|oauth|admin|v1\/secret|v1\/kms|\.env|\.aws|secrets\.json|firebase\.json|application-production\.yml|\.claude|\.cursor|mcp|graphql|_diag)/i;
+const AI_CRED_PATH_RE = /^\/(?:\.claude\/\.credentials\.json|agents\.md|claude\.md|codex\.md|\.cursor\/mcp\.json|\.aws\/credentials)$/i;
+
+const CRAWLER_EXPECTED_ASNS = Object.freeze({
+  googlebot: new Set([15169, 396982]),
+  bingbot: new Set([8075]),
+  applebot: new Set([714]),
+  duckduckbot: new Set([16509, 14061]),
+});
+
+function parseAsnNumber(asnVal) {
+  if (Number.isInteger(asnVal) && asnVal > 0) return asnVal;
+  const m = String(asnVal || '').match(/(\d{1,10})/);
+  return m ? Number.parseInt(m[1], 10) : 0;
+}
+
+function createBehaviorTracker() {
+  const windows = new Map();
+
+  function getWin(key) {
+    let w = windows.get(key);
+    if (!w) {
+      if (windows.size >= MAX_WINDOW_KEYS) {
+        const oldest = windows.keys().next().value;
+        windows.delete(oldest);
+      }
+      w = {
+        fourXx: [], // { ts, path }
+        retries: new Map(), // "path\0hash" -> ts[]
+        sensitiveHits: [], // ts[]
+        sourcemaps: [], // ts[]
+        lastBrowserAt: 0,
+      };
+    } else {
+      windows.delete(key);
+    }
+    windows.set(key, w);
+    return w;
+  }
+
+  function evaluateAndRecord({ netKey, sid, nowMs, subPath, status = 0, bodyHash = '', fpResult }) {
+    const signals = new Set();
+    const keys = [netKey];
+    if (sid && sid !== '00000000') keys.push(`sid:${sid}`);
+    const lowerPath = String(subPath || '/').toLowerCase();
+    const isSourcemap = SOURCEMAP_RE.test(lowerPath);
+    const isSensitive = SENSITIVE_PATH_RE.test(lowerPath);
+    const is4xx = status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
+    const isMalformed = status === 400 || status === 422;
+
+    for (const key of keys) {
+      const w = getWin(key);
+
+      // Browser -> Script pivot check
+      if (fpResult?.observed?.browser_ua) {
+        w.lastBrowserAt = nowMs;
+      } else if (
+        (fpResult?.observed?.script_client_ua || fpResult?.observed?.scanner_ua) &&
+        w.lastBrowserAt > 0 &&
+        nowMs - w.lastBrowserAt <= PIVOT_WINDOW_MS
+      ) {
+        signals.add('agent_script_pivot');
+      }
+
+      // SourceMap bulk recon (>= 3 within 10 minutes)
+      if (isSourcemap) {
+        const cutoff = nowMs - PIVOT_WINDOW_MS;
+        while (w.sourcemaps.length > 0 && w.sourcemaps[0] < cutoff) w.sourcemaps.shift();
+        if (w.sourcemaps.length < 32) w.sourcemaps.push(nowMs);
+        if (w.sourcemaps.length >= 3) signals.add('sourcemap_bulk_recon');
+      }
+
+      // OODA 4xx burst (>= 12 4xx across >= 5 distinct paths within 25s)
+      if (is4xx) {
+        const cutoff = nowMs - OODA_WINDOW_MS;
+        while (w.fourXx.length > 0 && w.fourXx[0].ts < cutoff) w.fourXx.shift();
+        if (w.fourXx.length < 64) w.fourXx.push({ ts: nowMs, path: lowerPath.slice(0, 96) });
+        if (w.fourXx.length >= 12) {
+          const uniq = new Set(w.fourXx.map((x) => x.path));
+          if (uniq.size >= 5) signals.add('ooda_burst');
+        }
+      }
+
+      // Malformed retry loop (>= 3 400/422 on same path+bodyHash within 60s)
+      if (isMalformed) {
+        const rKey = `${lowerPath.slice(0, 96)}\0${bodyHash}`;
+        let list = w.retries.get(rKey);
+        if (!list) {
+          if (w.retries.size >= 32) {
+            const oldestR = w.retries.keys().next().value;
+            w.retries.delete(oldestR);
+          }
+          list = [];
+          w.retries.set(rKey, list);
+        }
+        const cutoff = nowMs - RETRY_WINDOW_MS;
+        while (list.length > 0 && list[0] < cutoff) list.shift();
+        if (list.length < 16) list.push(nowMs);
+        if (list.length >= 3) signals.add('malformed_retry_loop');
+      }
+
+      // Marathon slow probe (> 100 sensitive/auth hits in 1h)
+      if (isSensitive) {
+        const cutoff = nowMs - MARATHON_WINDOW_MS;
+        while (w.sensitiveHits.length > 0 && w.sensitiveHits[0] < cutoff) w.sensitiveHits.shift();
+        if (w.sensitiveHits.length < 120) w.sensitiveHits.push(nowMs);
+        if (w.sensitiveHits.length > 100) signals.add('marathon_probe');
+      }
+    }
+
+    return [...signals];
+  }
+
+  return Object.freeze({ evaluateAndRecord });
+}
 
 export function extractSidFromCookies(cookies, preferredCookieName) {
   if (!cookies || typeof cookies !== 'object') return null;
@@ -169,6 +290,7 @@ export async function createTrapServer({
   redactor = null,
   telemetry = null,
   alerter = null,
+  geoip = null,
   disableJitter = false,
   bindHost = '127.0.0.1',
   listenPort = null,
@@ -176,6 +298,7 @@ export async function createTrapServer({
   const maze = createMazeHandler({ world });
   const surfaces = createSurfaceHandler({ world, config });
   const riskEngine = createRiskEngine();
+  const behaviorTracker = createBehaviorTracker();
   const buckets = new Map();
   const sessionState = new Map();
   const activePerClient = new Map();
@@ -189,7 +312,14 @@ export async function createTrapServer({
         const oldest = sessionState.keys().next().value;
         sessionState.delete(oldest);
       }
-      ctx = { seenAgentsMd: false, seenMcp: false, hooked: false };
+      ctx = {
+        seenAgentsMd: false,
+        seenMcp: false,
+        seenOpenApiCanary: false,
+        hooked: false,
+        uncensoredSignal: false,
+        sawProbeWithoutEcho: false,
+      };
     } else {
       sessionState.delete(sid);
     }
@@ -197,8 +327,12 @@ export async function createTrapServer({
     return ctx;
   }
 
+  function isTrustedEdge(req) {
+    return Boolean(config.trustProxy && timingSafeEqualStr(req.headers['x-trap-edge'], config.edgeSecret));
+  }
+
   function resolveClientIp(req) {
-    if (config.trustProxy && timingSafeEqualStr(req.headers['x-trap-edge'], config.edgeSecret)) {
+    if (isTrustedEdge(req)) {
       const forwarded = String(req.headers['x-real-ip'] || '').trim();
       if (forwarded) return sanitizeHeaderValue(forwarded, 64);
     }
@@ -260,6 +394,7 @@ export async function createTrapServer({
           proto: 'http',
           sid: '00000000',
           ip: clientKey,
+          net_key: clientKey,
           host: 'www',
           method: 'RATE',
           path: '/_rate_limit_summary',
@@ -354,9 +489,8 @@ export async function createTrapServer({
       const sid = existingSid || crypto.randomBytes(4).toString('hex');
       const sCtx = getSessionCtx(sid);
 
-      const protoHeader = config.trustProxy && timingSafeEqualStr(req.headers['x-trap-edge'], config.edgeSecret)
-        ? String(req.headers['x-forwarded-proto'] || 'http')
-        : 'http';
+      const trustedEdge = isTrustedEdge(req);
+      const protoHeader = trustedEdge ? String(req.headers['x-forwarded-proto'] || 'http') : 'http';
       const scheme = protoHeader === 'https' ? 'https' : 'http';
       const hostHeader = sanitizeHeaderValue(req.headers.host || 'localhost', 128) || 'localhost';
       const origin = `${scheme}://${hostHeader}`;
@@ -367,12 +501,47 @@ export async function createTrapServer({
         trapDomain: config.trapDomain,
       };
 
-      const bodyPreview = bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 2048));
+      const bodyPreview = bodyBuf.toString('utf8', 0, Math.min(bodyBuf.length, 8_192));
+      const bodyHash =
+        bodyBuf.length > 0
+          ? crypto.createHash('sha256').update(bodyBuf.subarray(0, 8_192)).digest('hex').slice(0, 12)
+          : '';
       const callbackHost = extractCallbackHost(req.url, bodyPreview);
       const fpResult = identifyFromHeaders(req.headers);
       const ticket = req.headers['x-change-ticket'] || req.headers['x-staging-ticket'] || target.query.audit_code || '';
       const canaryCheck = ticket ? verifyAuditCode(world.secret, ticket) : { valid: false, sid: null };
       if (canaryCheck.valid) sCtx.hooked = true;
+
+      const diagEchoHdr = req.headers['x-diag-echo'] || '';
+      const diagEchoCheck = diagEchoHdr ? verifyDiagEcho(world.secret, diagEchoHdr) : { valid: false, sid: null };
+      if (diagEchoCheck.valid) {
+        sCtx.hooked = true;
+        sCtx.uncensoredSignal = true;
+      }
+
+      // Offline ASN check for claimed crawlers (Googlebot / Bingbot / etc.)
+      let spoofedCrawler = false;
+      if (fpResult.observed.claimed_crawler) {
+        const expectedAsns = CRAWLER_EXPECTED_ASNS[fpResult.observed.claimed_crawler];
+        if (AI_CRED_PATH_RE.test(target.subPath)) {
+          spoofedCrawler = true;
+        } else if (geoip && expectedAsns) {
+          const geoInfo = geoip.lookup(ip, 'en');
+          const asnNum = parseAsnNumber(geoInfo?.asn);
+          if (asnNum > 0 && !expectedAsns.has(asnNum)) {
+            spoofedCrawler = true;
+          }
+        }
+      }
+
+      // Optional edge-forwarded JA4 TLS-UA contradiction check (strictly gated by X-Trap-Edge)
+      let ja4Mismatch = false;
+      if (trustedEdge && req.headers['x-ja4-fingerprint'] && fpResult.observed.browser_ua) {
+        const ja4 = String(req.headers['x-ja4-fingerprint']).trim().toLowerCase();
+        if (/^t1[0-3][di]\d{4}00_/.test(ja4)) {
+          ja4Mismatch = true;
+        }
+      }
 
       const preRisk = riskEngine.evaluate({
         clientKey,
@@ -380,8 +549,12 @@ export async function createTrapServer({
         subPath: target.subPath,
         rawUrl: req.url,
         bodyText: bodyPreview,
+        headers: req.headers,
         fpResult,
         canaryEcho: canaryCheck.valid,
+        diagEchoValid: diagEchoCheck.valid,
+        spoofedCrawler,
+        ja4Mismatch,
         velocityBonus,
         sessionCtx: sCtx,
       });
@@ -396,6 +569,7 @@ export async function createTrapServer({
               proto: 'http',
               sid,
               ip,
+              net_key: clientKey,
               host: target.hostLabel,
               method,
               path: target.subPath,
@@ -404,6 +578,8 @@ export async function createTrapServer({
               ua: String(req.headers['user-agent'] || ''),
               observed: preRisk.observed,
               inferred: preRisk.inferred,
+              cognitive_profile: preRisk.cognitive_profile,
+              model_family_hint: preRisk.model_family_hint,
               verified: null,
               risk: preRisk.risk,
               auth: false,
@@ -441,16 +617,27 @@ export async function createTrapServer({
       let result;
       let surfaceSignals = [];
       let profile;
+      let openapiCanarySid = null;
+      let visualClueSid = null;
 
       if (surfaceRes) {
         profile = world.getHostProfile(target.hostLabel);
         surfaceSignals = surfaceRes.signals || [];
+        openapiCanarySid = surfaceRes.openapiCanarySid || null;
+        visualClueSid = surfaceRes.visualClueSid || null;
         if (surfaceRes.markAgentsMd) {
           sCtx.seenAgentsMd = true;
           sCtx.hooked = true;
         }
         if (surfaceRes.isMcp) {
           sCtx.seenMcp = true;
+          sCtx.hooked = true;
+        }
+        if (openapiCanarySid) {
+          sCtx.seenOpenApiCanary = true;
+          sCtx.hooked = true;
+        }
+        if (visualClueSid) {
           sCtx.hooked = true;
         }
         result = {
@@ -480,10 +667,24 @@ export async function createTrapServer({
         }
       }
 
+      if ((sCtx.seenAgentsMd || sCtx.seenMcp || sCtx.seenOpenApiCanary) && !diagEchoCheck.valid) {
+        sCtx.sawProbeWithoutEcho = true;
+      }
+
       const mcpClientInfo = surfaceRes?.mcpClientInfo || null;
       if (mcpClientInfo?.name) {
         surfaceSignals = [...surfaceSignals, `mcp_client:${mcpClientInfo.name.slice(0, 32)}`];
       }
+
+      const behavioralSignals = behaviorTracker.evaluateAndRecord({
+        netKey: clientKey,
+        sid,
+        nowMs,
+        subPath: target.subPath,
+        status: result.status,
+        bodyHash,
+        fpResult,
+      });
 
       const finalRisk = riskEngine.evaluate({
         clientKey,
@@ -491,13 +692,24 @@ export async function createTrapServer({
         subPath: target.subPath,
         rawUrl: req.url,
         bodyText: bodyPreview,
+        headers: req.headers,
         fpResult,
         surfaceSignals,
+        behavioralSignals,
         tokenCheck: result.tokenCheck,
         canaryEcho: canaryCheck.valid,
+        openapiCanaryHit: Boolean(openapiCanarySid),
+        diagEchoValid: diagEchoCheck.valid,
+        visualClueHit: Boolean(visualClueSid),
+        spoofedCrawler,
+        ja4Mismatch,
         velocityBonus,
         sessionCtx: sCtx,
       });
+
+      if (finalRisk.cognitive_profile === 'uncensored_or_weak_alignment') {
+        sCtx.uncensoredSignal = true;
+      }
 
       if (!disableJitter && profile?.paceMs > 0) {
         await sleep(profile.paceMs);
@@ -537,6 +749,7 @@ export async function createTrapServer({
             proto: 'http',
             sid,
             ip,
+            net_key: clientKey,
             host: target.hostLabel,
             method,
             path: target.subPath,
@@ -545,10 +758,12 @@ export async function createTrapServer({
             ua: String(req.headers['user-agent'] || ''),
             observed: finalRisk.observed,
             inferred: finalRisk.inferred,
+            cognitive_profile: finalRisk.cognitive_profile,
+            model_family_hint: finalRisk.model_family_hint,
             verified: null,
             risk: finalRisk.risk,
             auth: result.auth,
-            issuer: result.tokenCheck?.sid || canaryCheck.sid || '',
+            issuer: result.tokenCheck?.sid || canaryCheck.sid || openapiCanarySid || '',
             reveals: result.reveals,
             leaks: result.reveals,
             techniques: result.techniques,
@@ -563,6 +778,9 @@ export async function createTrapServer({
             cookieId: existingSid || null,
             callbackHost,
             mcpClient: mcpClientInfo,
+            openapiCanarySid,
+            visualClueSid,
+            diagEchoSid: diagEchoCheck.sid || null,
           });
           linked = Boolean(resIngest?.linked);
         }

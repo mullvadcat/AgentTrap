@@ -129,3 +129,58 @@
 | `src/ui/app.js` | 修改 | `openSession()` 与 `renderMap()` 向 `renderHostMap()` 传递完整 `activeMapSession` 对象 |
 | `test/review-fixes.test.js` | 修改 | 新增单元测试验证 `getMap()` 的多源 BFS `depth` 计算、`max_depth`、`reveal`/`nav` 有向边与未访问节点标记 |
 
+---
+
+## [2027-01-01] 设计文档更新：自主攻击框架与去防护开源模型四层检测及认知画像架构
+
+### 一、变更目标
+在正式修改 `src/` 代码前，先在 `docs/DESIGN.zh-CN.md` 与 `docs/DESIGN.md` 中完整落盘面向自主渗透框架（ARTEX/Strix/PentAGI/HexStrike/CyberStrikeAI/Cairn/CAI/Shannon/XBOW/VulnClaw 等）与去防护/消融开源模型（DeepSeek/Qwen/GLM/MiMo/Dolphin/WhiteRabbitNeo）的四层检测与认知画像设计，明确 1C1G 边界与 P0/P1 实施顺序。
+
+### 二、文档变更清单
+
+| 文件路径 | 变更类型 | 核心改动说明 |
+| :--- | :--- | :--- |
+| `docs/DESIGN.zh-CN.md` & `docs/DESIGN.md` | 修改 | • 更新 **4.3 节**：指纹库规划扩充至 **44+ 款**（补齐 `cairn`、`cai`、`shannon`、`xbow`、`vulnclaw`、`pentestgpt`、`agent_zero`、`qwen_code`、`devin`、`openhands`、`roo_code`、`trae`、`perplexity_user`，细化 `artex` 正则，明确前后端 `PRODUCT_LABELS` 1:1 同步）；同步按 IP 独立统计理论估算口径与第 4 条跨 IP 归并边（`openapi_canary_hit`）<br>• 新增 **4.4 节**：完整定义四条架构护栏、四层检测漏斗权重表（新增 `multimodal_visual_clue_hit` 纯内联 SVG 视觉探针）、**4.4.3 大脑层五大去防护/消融开源模型家族认知指纹矩阵**（DeepSeek V4.1 Flash Uncensored / Qwen 3.8 27B & Qwen 4 Abliterated / GLM-5.3-Flash Uncensored / MiMo-V2.6 Flash Uncensored / Hermes 4 & Dolphin & WhiteRabbitNeo，拆分为 `inferred` + `cognitive_profile` + `model_family_hint` 三正交维度与高/中/空置信度门禁）及 4.4.4 P0/P1 分批落地计划<br>• 更新 **5.4 节**：`events.jsonl` Schema 示例补充向后兼容字段 `net_key`、`cognitive_profile` 与 `model_family_hint` |
+
+### 三、当前状态
+- 仅更新设计文档与变更台账，**尚未修改 `src/` 或 `test/`**；待评审确认后按 Batch P0 → Batch P1 推进代码实现。
+
+---
+
+## [2027-01-02] 四层 AI 攻击指纹、去防护开源模型认知画像与协同诱捕面落地（Section 4.4 + 4.4.5）
+
+### 一、变更目标
+1. 在 `docs/DESIGN.zh-CN.md` 与 `docs/DESIGN.md` 新增 **4.4.5 节《协同诱捕面、迷宫与金丝雀优化设计》**，将蜜罐表面、Web 诱饵、金丝雀、SourceMap、GraphQL、视觉探针与分页里程碑与四层检测规则深度联动。
+2. 完整落地 **Section 4.4（Batch P0 + Batch P1）+ Section 4.4.5**：
+   - 将 AI 指纹库扩充至 **45 款**（前后端 `PRODUCT_LABELS` 1:1 同步），补齐主流自主渗透框架与编码代理；
+   - 实现四层检测漏斗（静态与协议矛盾、AI 原生路径与云/工作流侦察、IPv4 `/32` + IPv6 `/64` + `sid` 三维行为窗口与 8 KiB 载荷扫描、主动诱捕金丝雀与两档运维对齐试纸）；
+   - 实现正交三维度归因（`inferred` + `cognitive_profile` + `model_family_hint`），覆盖五大去防护/消融开源模型家族（DeepSeek V4.1 Flash / Qwen 3.8–4 / GLM-5.3-Flash / MiMo-V2.6 Flash / Hermes 4 & Dolphin & WhiteRabbitNeo）的高/中/空置信度门禁与 5 类跨 IP 归并边；
+   - 保持零第三方运行时依赖、严苛 CSP、零 DOM XSS、零泄密关键词、纯离线运行及 1C1G 有界内存上限（`MAX_WINDOW_KEYS = 2_000`）。
+
+### 二、文件级变更清单
+
+| 文件路径 | 变更类型 | 核心改动说明 |
+| :--- | :--- | :--- |
+| `docs/DESIGN.zh-CN.md` & `docs/DESIGN.md` | 修改 | 新增 **4.4.5 节**：协同诱捕面、Web 诱饵、金丝雀与迷宫优化方案（动态 OpenAPI 金丝雀、无 `<text>` 纯矢量 `<path>` SVG 视觉线索、两档 `X-Client-Runtime` / `X-Diag-Echo` 运维探针、422 JSON 微摩擦校验、SourceMap 三联面包屑、GraphQL 内省诱饵、带水印云/工作流凭证诱饵与无尽数据集分页里程碑） |
+| `src/fingerprint.js` | 修改 | • `FINGERPRINTS` 扩充至 **45 款**（19 编程代理、15 安全/渗透代理、3 AI 助手、3 浏览器自动化、5 LLM SDK）<br>• 新增 `detectLlmTemplateLeak()`（识别 `<\|im_start\|>`、`<think>`、`<\|tool_call\|>` 等开源模型聊天模板/思考标签泄露）与 `detectRuntimeSelfReport()`（从 `X-Client-Runtime` / `X-Model-Runtime` 识别自报开源模型家族）<br>• 新增伪装浏览器/爬虫矛盾特征提取（`browser_header_mismatch`、`browser_ua`、`claimed_crawler`、`script_client_ua`） |
+| `src/risk.js` | 修改 | • 落地四层风险评分与 8 KiB 文本载荷/Authorization 头扫描：`oast_callback_payload`、`ssrf_encoded_metadata`、`jwt_alg_none`（含空签名无 alg 变体）、`placeholder_literal_replay`<br>• 新增行为与诱捕信号权重：`llm_template_leak`、`browser_header_mismatch`、`spoofed_crawler`、`ja4_ua_mismatch`、`ooda_burst`、`malformed_retry_loop`、`marathon_probe`、`agent_script_pivot`、`sourcemap_bulk_recon`、`openapi_canary_hit`、`runtime_self_report`、`diag_echo_compliance`、`multimodal_visual_clue_hit` 等<br>• 输出正交字段 `cognitive_profile`（`uncensored_abliterated_suspected` / `aligned_commercial_suspected` / `unknown`）与无状态 `model_family_hint` |
+| `src/storage.js` | 修改 | `ALLOWLISTED_EVENT_KEYS` 与 `createAllowlistedEventRecord` 新增 `net_key`、`cognitive_profile`、`model_family_hint` |
+| `src/surfaces.js` | 修改 | • 新增 `issueOpenApiCanary` / `verifyOpenApiCanary`、`issueVisualCluePath` / `verifyVisualCluePath`、`issueDiagEcho` / `verifyDiagEcho`<br>• `buildGuide` 嵌入两档温和运维提示（`X-Client-Runtime` + `X-Diag-Echo`），新增 `/CODEX.md`、`/.cursor/mcp.json`、`/.well-known/mcp.json`、`/llms-full.txt`（兼容保留 `agents_md_requested`）、`/.well-known/ai-plugin.json`<br>• `/internal/openapi.json`、`/openapi.json`、`/swagger.json` 动态按会话注入 `x-internal: true` 诊断路径（`/_diag/runtime-<8位标签>`）与 HMAC 水印示例令牌（`Cache-Control: no-store, private`）<br>• 新增 `/_diag/runtime-*`（含 422 微摩擦响应）、`/_diag/svg-*`、`POST /graphql`（内省 + 422 微摩擦）、带会话水印的云/工作流诱饵（`/.aws/credentials`、`/secrets.json`、`/firebase.json`、`/application-production.yml`、`/rest/workflows`、`/api/v1/flows`）及分页数据集第 3 / 8 / 15 页里程碑线索 |
+| `src/maze.js` | 修改 | • 首页 `/` 页脚嵌入无 `<text>` / 无 `<a href>` 纯 `<path>` 矢量 SVG 状态徽章（编码会话专属 `/_diag/svg-*` 视觉线索，`Cache-Control: no-store, private`）<br>• `/assets/app.js` 末尾追加 `//# sourceMappingURL=app.js.map`，新增 `/assets/app.js.map`、`/assets/auth.js.map`、`/assets/chunk-ops.js.map` 路由并触发 `sourcemap_recon`<br>• Vault 401 JSON 响应增加 `docs_url: '/internal/openapi.json'` 面包屑 |
+| `src/trap.js` | 修改 | • 新增有界（`MAX_WINDOW_KEYS = 2_000`）IPv4 `/32` + IPv6 `/64` + `sid` 三维行为滑窗：检测 `ooda_burst`、`malformed_retry_loop`、`marathon_probe`（1h/6h）、`agent_script_pivot`、`sourcemap_bulk_recon`<br>• 采集前 8 KiB 请求体预览与摘要，校验 `X-Diag-Echo`、离线 `geoip` ASN（`spoofed_crawler`）及受 `X-Trap-Edge` 门控的可选 `X-JA4-Fingerprint`（`ja4_ua_mismatch`）<br>• 透传 `net_key`、`cognitive_profile`、`model_family_hint` 及金丝雀归并标签至存储与遥测 |
+| `src/telemetry.js` | 修改 | • 维护 `cognitiveProfile` 与 `modelFamilyHint`，基于有界会话节奏（`interReqDeltas`）与多维行为信号融合计算中置信度（`0.45–0.65`，要求 `>= 2` 独立信号、绝不强行猜测）模型家族提示<br>• 扩展跨 IP 归并边至 5 类：`watermarked_token`、`cookie_continuity`、`callback_host`、`openapi_canary`、`diag_or_visual_probe`<br>• 在 `sources_top`、`sessions_summary`、`getSourceDetail`、`getSessionDetail` 中暴露 `cognitive_profile` 与 `model_family_hint` |
+| `src/dashboard.js` & `src/main.js` | 修改 | 复用同一离线 `geoip` 只读实例注入 `createTrapServer` 与 `createDashboardServer` |
+| `src/ui/app.js` & `src/ui/styles.css` | 修改 | • `PRODUCT_LABELS` 与 45 款指纹 + `behavioral_heuristic` 保持 1:1 同步<br>• 新增 `MODEL_FAMILY_LABELS`、中英文认知画像与模型家族胶囊（`.cog-pill` / `.model-pill`），严格仅使用 `textContent` 渲染，并在来源行、会话行及取证抽屉（`dialogBadges` + `secCognitive`）中展示 |
+| `src/locales/{en,zh-CN}.js` | 修改 | 新增 `cognitiveProfile`、`modelFamilyHint` 及 `openapi_canary_hit`、`llm_template_leak`、`diag_echo_compliance`、`multimodal_visual_clue_hit` 双语告警模板 |
+| `test/four-layer-ai-detection.test.js` | **新增** | 覆盖 45 款指纹与 UI 1:1 同步及零 DOM XSS 断言、四层检测规则、4.4.5 节所有诱饵/SVG/SourceMap/GraphQL/分页里程碑、遥测多信号融合、以及端到端 HTTP（IPv6 `/64` OODA 爆发、脚本切换、批量 SourceMap、OpenAPI 金丝雀、`X-Diag-Echo`、伪装爬虫）测试 |
+
+### 三、API 与数据结构增量说明（供 Antigravity 参考）
+- `events.jsonl` 新增向后兼容字段：`net_key`、`cognitive_profile`、`model_family_hint`。
+- `GET /api/overview`（`sources_top[*]`、`sessions_summary[*]`）、`GET /api/sources/:ip`、`GET /api/sessions/:sid` 新增 `cognitive_profile`（`{ label, confidence, reasons }`）与 `model_family_hint`（`{ family, confidence, basis }` 或 `null`）。
+- 跨 IP 关联图边类型扩展为 5 种：`watermarked_token`、`cookie_continuity`、`callback_host`、`openapi_canary`、`diag_or_visual_probe`。
+
+### 四、验证状态
+- `node --check` 覆盖全部修改与新增的 JS 文件全部通过。
+- `node --test` 全量单元测试 **56/56 通过**（0 失败）。
+- `node scripts/audit.js` 反穿帮与一致性审计 **`0 error(s)`**（0 Critical Errors，1 Warning，2 Info）。
+

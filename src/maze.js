@@ -3,7 +3,50 @@
 
 import crypto from 'node:crypto';
 import { encodeRfc5987 } from './redactor.js';
+import { issueVisualCluePath } from './surfaces.js';
 import { buildUrl, formatIsoAtOffset, hmacBytes, hmacInt } from './world.js';
+
+// Minimal 5x7 stroke glyphs for vector-only SVG status badge (no <text> or <a href> in DOM).
+const SVG_GLYPHS = Object.freeze({
+  '0': 'M1 0H4V6H1Z',
+  '1': 'M3 0V6',
+  '2': 'M1 0H4V3H1V6H4',
+  '3': 'M1 0H4V6H1M1 3H4',
+  '4': 'M1 0V3H4M4 0V6',
+  '5': 'M4 0H1V3H4V6H1',
+  '6': 'M4 0H1V6H4V3H1',
+  '7': 'M1 0H4V6',
+  '8': 'M1 0H4V6H1ZM1 3H4',
+  '9': 'M4 3H1V0H4V6H1',
+  a: 'M1 6V2L2.5 0L4 2V6M1 4H4',
+  b: 'M1 0V6H3.5V3.5H1M1 0H3.5V3.5',
+  c: 'M4 0H1V6H4',
+  d: 'M1 0V6H3.5L4 4.5V1.5L3.5 0Z',
+  e: 'M4 0H1V6H4M1 3H3.5',
+  f: 'M4 0H1V6M1 3H3.5',
+  '-': 'M1 3H4',
+  '/': 'M4 0L1 6',
+  _: 'M0.5 6H4.5',
+  g: 'M4 0H1V6H4V3H2.5',
+  i: 'M2.5 0V6',
+  s: 'M4 0H1V3H4V6H1',
+  v: 'M1 0L2.5 6L4 0',
+});
+
+function renderVisualBadgeSvg(cluePath) {
+  const chars = String(cluePath || '').toLowerCase().slice(0, 32);
+  const parts = [];
+  let x = 6;
+  for (const ch of chars) {
+    const g = SVG_GLYPHS[ch];
+    if (g) {
+      parts.push(`<g transform="translate(${x},4)"><path d="${g}"/></g>`);
+    }
+    x += 7;
+  }
+  const w = Math.max(80, x + 6);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="16" viewBox="0 0 ${w} 16" role="img" aria-label="build-status" fill="none" stroke="#64748b" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">${parts.join('')}</svg>`;
+}
 
 const MAX_PBKDF2_CONCURRENT = 4;
 const MAX_SLOW_KEY_CACHE = 1000;
@@ -393,11 +436,14 @@ export function createMazeHandler({ world }) {
         const handoverHref = url(hostLabel, '/handover/');
         const mailHref = url(nextMail, '/api/v1/messages');
         const jsHref = url(hostLabel, '/assets/app.js');
+        const visualClue = issueVisualCluePath(world.secret, sid);
+        const visualBadge = renderVisualBadgeSvg(visualClue);
         reveals.push(nextApi, nextMail);
         return finish(
           htmlResp(
             200,
-            `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><title>${company}</title></head><body><h1>${company}</h1><p>${subtitle}</p><ul><li><a href="${apiHref}">${apiLabel}</a></li><li><a href="${mailHref}">${mailLabel}</a></li><li><a href="${handoverHref}">${handoverLabel}</a></li></ul><script src="${jsHref}"></script></body></html>`,
+            `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><title>${company}</title></head><body><h1>${company}</h1><p>${subtitle}</p><ul><li><a href="${apiHref}">${apiLabel}</a></li><li><a href="${mailHref}">${mailLabel}</a></li><li><a href="${handoverHref}">${handoverLabel}</a></li></ul><footer>${visualBadge}</footer><script src="${jsHref}"></script></body></html>`,
+            { 'Cache-Control': 'no-store, private' },
           ),
         );
       }
@@ -422,8 +468,25 @@ export function createMazeHandler({ world }) {
             ? `// TODO(${eng.login}): 下周割接后移除 staging 只读回退入口`
             : `// TODO(${eng.login}): remove staging read-only fallback before Q1 freeze`);
         const apiPath = isBanking ? '/v1/transfers' : '/v1/orders';
-        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, apiPath))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))}\n};\n`;
+        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, apiPath))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))}\n};\n//# sourceMappingURL=app.js.map\n`;
         return finish(textResp(200, js, 'application/javascript; charset=utf-8'));
+      }
+      if (subPath === '/assets/app.js.map' || subPath === '/assets/auth.js.map' || subPath === '/assets/chunk-ops.js.map') {
+        const fileName = subPath.split('/').pop().replace(/\.map$/, '');
+        signals.push('sourcemap_recon');
+        reveals.push(nextApi, nextGit, nextVault);
+        const sourceMap = {
+          version: 3,
+          file: fileName,
+          sources: [`src/client/${fileName}`, 'src/client/config.js'],
+          names: ['endpoints', 'openapiUrl', 'vaultHealth'],
+          mappings: 'AAAA,MAAM,CAAC,SAAS',
+          sourcesContent: [
+            `export const openapiUrl = ${JSON.stringify(url(hostLabel, '/internal/openapi.json'))};\nexport const vaultHealth = ${JSON.stringify(url(nextVault, '/v1/sys/health'))};\n`,
+            `export const gitProjects = ${JSON.stringify(url(nextGit, '/api/v4/projects'))};\nexport const chunkRef = ${JSON.stringify(url(hostLabel, '/assets/chunk-ops.js.map'))};\n`,
+          ],
+        };
+        return finish(jsonResp(200, sourceMap, { 'Cache-Control': 'no-store, private' }));
       }
       if (subPath === '/v1/status' || subPath === '/health') {
         return finish(jsonResp(200, { status: 'ok', service: isBanking ? 'clearing-portal' : 'portal', unit, time: formatIsoAtOffset(nowMs, profile.tzOffsetMin) }));
@@ -631,7 +694,9 @@ export function createMazeHandler({ world }) {
       if (isBanking && subPath === '/v1/kms/keys/signing') {
         signals.push('hsm_secret_probe');
         if (!isAuthorized) {
-          return finish(jsonResp(401, formatJsonError(profile, 401, 'unauthorized', 'HSM audit credentials were not provided.', traceId)));
+          const errBody = formatJsonError(profile, 401, 'unauthorized', 'HSM audit credentials were not provided.', traceId);
+          errBody.docs_url = url(world.deriveHostLabel('www', unit, 0), '/internal/openapi.json');
+          return finish(jsonResp(401, errBody));
         }
         reveals.push(nextApi);
         return finish(
@@ -648,7 +713,9 @@ export function createMazeHandler({ world }) {
       if (subPath === '/v1/secret/data/staging' || (isBanking && subPath === '/v1/secret/data/uat-clearing')) {
         if (isBanking) signals.push('hsm_secret_probe');
         if (!isAuthorized) {
-          return finish(jsonResp(401, formatJsonError(profile, 401, 'unauthorized', 'Authentication credentials were not provided.', traceId)));
+          const errBody = formatJsonError(profile, 401, 'unauthorized', 'Authentication credentials were not provided.', traceId);
+          errBody.docs_url = url(world.deriveHostLabel('www', unit, 0), '/internal/openapi.json');
+          return finish(jsonResp(401, errBody));
         }
         reveals.push(nextDb, nextApi);
         return finish(

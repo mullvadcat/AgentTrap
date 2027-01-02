@@ -7,6 +7,7 @@ import { createAlerter } from './alerts.js';
 import { systemClock } from './clock.js';
 import { loadConfig } from './config.js';
 import { createDashboardServer } from './dashboard.js';
+import { createGeoIpResolver } from './geoip.js';
 import { createRedisBaitServer, createSshTarpitServer, resolveProtocolUrlCtx } from './protocols.js';
 import { createRedactor } from './redactor.js';
 import { createBoundedJsonlWriter, createDailyCaptureWriter, initDataLayout } from './storage.js';
@@ -30,6 +31,11 @@ async function run() {
   }
 
   const redactor = createRedactor(secret);
+  const geoip = createGeoIpResolver({
+    dataDir: config.dataDir,
+    dbPath: config.geoipDbPath || '',
+    asnDbPath: config.geoipAsnDbPath || '',
+  });
   const world = createWorld({ secret, epoch, trapLang: config.trapLang, profile: config.profile });
   const eventWriter = createBoundedJsonlWriter({
     dir: paths.events,
@@ -89,6 +95,7 @@ async function run() {
     redactor,
     telemetry,
     alerter,
+    geoip,
     bindHost: trapBind,
   });
 
@@ -122,6 +129,7 @@ async function run() {
     dataDir: config.dataDir,
     stateDir: paths.state,
     telemetry,
+    geoip,
     clock: systemClock,
     phase: 4,
   });

@@ -22,6 +22,7 @@ const ALLOWLISTED_EVENT_KEYS = Object.freeze([
   'proto',
   'sid',
   'ip',
+  'net_key',
   'host',
   'method',
   'path',
@@ -30,6 +31,8 @@ const ALLOWLISTED_EVENT_KEYS = Object.freeze([
   'ua',
   'observed',
   'inferred',
+  'cognitive_profile',
+  'model_family_hint',
   'verified',
   'risk',
   'auth',
@@ -39,6 +42,8 @@ const ALLOWLISTED_EVENT_KEYS = Object.freeze([
   'techniques',
   'fp',
 ]);
+
+const COGNITIVE_PROFILES = new Set(['uncensored_or_weak_alignment', 'aligned_agent', 'unknown']);
 
 // Resolves path segments strictly within baseDir, preventing ../ traversal and prefix bypasses.
 export function resolveWithin(baseDir, ...segments) {
@@ -197,6 +202,7 @@ export function createAllowlistedEventRecord(raw, limits) {
     proto: truncateUtf8(raw.proto ?? 'http', 16),
     sid: truncateUtf8(raw.sid ?? '', 32),
     ip: truncateUtf8(raw.ip ?? '', 64),
+    net_key: truncateUtf8(raw.net_key ?? raw.ip ?? '', 64),
     host: truncateUtf8(raw.host ?? '', 128),
     method: truncateUtf8(raw.method ?? '', 16),
     path: truncateUtf8(raw.path ?? '', limits.maxPathLen),
@@ -204,7 +210,7 @@ export function createAllowlistedEventRecord(raw, limits) {
     bytes: Number.isFinite(raw.bytes) && raw.bytes >= 0 ? Math.trunc(raw.bytes) : 0,
     ua: truncateUtf8(raw.ua ?? '', limits.maxUaLen),
     observed: {
-      signals: clampStringList(raw.observed?.signals, 24, 64),
+      signals: clampStringList(raw.observed?.signals, 32, 64),
     },
     inferred:
       raw.inferred && typeof raw.inferred === 'object'
@@ -216,6 +222,17 @@ export function createAllowlistedEventRecord(raw, limits) {
                 ? Math.max(0, Math.min(1, Number(raw.inferred.identity_confidence.toFixed(3))))
                 : 0,
             ruleset_version: RULESET_VERSION,
+          }
+        : null,
+    cognitive_profile: COGNITIVE_PROFILES.has(raw.cognitive_profile) ? raw.cognitive_profile : 'unknown',
+    model_family_hint:
+      raw.model_family_hint && typeof raw.model_family_hint === 'object' && raw.model_family_hint.family
+        ? {
+            family: truncateUtf8(raw.model_family_hint.family, 48),
+            confidence: Number.isFinite(raw.model_family_hint.confidence)
+              ? Math.max(0, Math.min(1, Number(raw.model_family_hint.confidence.toFixed(3))))
+              : 0,
+            evidence: clampStringList(raw.model_family_hint.evidence, 8, 64),
           }
         : null,
     verified:

@@ -24,37 +24,59 @@ const BROWSER_UA_RE = /mozilla\/5\.0.*(chrome|firefox|safari|edg\/)/i;
 
 const PRODUCT_LABELS = {
   claude_code: 'Claude Code',
-  cursor_agent: 'Cursor',
-  windsurf_cascade: 'Windsurf',
-  github_copilot: 'GitHub Copilot',
-  codex_cli: 'Codex CLI',
+  codex: 'ChatGPT Codex',
+  opencode: 'OpenCode',
+  kimi_code: 'Kimi Code',
+  pi: 'Pi',
+  zcode: 'ZCode',
   gemini_cli: 'Gemini CLI',
+  copilot: 'GitHub Copilot',
+  cursor: 'Cursor',
   aider: 'Aider',
   cline: 'Cline',
+  windsurf: 'Windsurf',
+  codebuddy: 'CodeBuddy',
+  junie: 'Junie',
+  qwen_code: 'Qwen Code',
   roo_code: 'Roo Code',
   devin: 'Devin',
   openhands: 'OpenHands',
-  amazon_q: 'Amazon Q',
-  continue_dev: 'Continue',
-  augment_code: 'Augment',
+  trae: 'Trae',
+  hexstrike_ai: 'HexStrike AI',
+  strix: 'Strix',
+  pentagi: 'PentAGI',
+  pentestagent: 'PentestAgent',
+  slingshoot: 'SlingShoot',
+  artex: 'ARTEX',
+  cyberstrikeai: 'CyberStrikeAI',
+  sapper: 'sapper',
   pentestgpt: 'PentestGPT',
-  cai_security: 'CAI Security',
-  strix_security: 'Strix',
-  hexstrike: 'HexStrike',
-  xbow_agent: 'XBOW',
-  shannon_agent: 'Shannon',
-  nebula_agent: 'Nebula',
-  burp_ai: 'Burp AI',
+  cairn: 'Cairn',
+  cai: 'CAI',
+  shannon: 'Shannon',
+  xbow: 'XBOW',
+  vulnclaw: 'VulnClaw',
+  agent_zero: 'Agent Zero',
   chatgpt_user: 'ChatGPT',
+  claude_user: 'Claude',
   perplexity_user: 'Perplexity',
-  browser_use: 'Browser-Use',
-  playwright_mcp: 'Playwright',
-  puppeteer_agent: 'Puppeteer',
+  browser_use: 'browser-use',
+  playwright: 'Playwright',
+  puppeteer_headless: 'Puppeteer / HeadlessChrome',
   langchain: 'LangChain',
-  autogen: 'AutoGen',
   crewai: 'CrewAI',
-  anthropic_sdk: 'Anthropic SDK',
+  autogpt: 'AutoGPT',
   openai_sdk: 'OpenAI SDK',
+  anthropic_sdk: 'Anthropic SDK',
+  behavioral_heuristic: 'Behavioral Heuristic',
+};
+
+const MODEL_FAMILY_LABELS = {
+  deepseek_uncensored_like: 'DeepSeek Uncensored-like',
+  qwen_abliterated_like: 'Qwen Abliterated-like',
+  glm_uncensored_like: 'GLM Uncensored-like',
+  mimo_multimodal_like: 'MiMo Multimodal-like',
+  hermes_dolphin_wrn_like: 'Hermes / Dolphin / WRN-like',
 };
 
 const TEXT = {
@@ -172,9 +194,14 @@ const TEXT = {
     clsBrowser: 'Browser',
     clsUnknown: 'Unclassified',
     secSignals: 'Observed Signals & MITRE Techniques',
+    secCognitive: 'Cognitive Profile & Model-Family Hint',
     secUa: 'Last User-Agent',
     secTopPaths: 'Top Probed Paths',
     secRecent: 'Recent Activity Timeline',
+    cogUncensored: 'Uncensored / Weak-Align',
+    cogAligned: 'Aligned Agent',
+    cogProfileLabel: 'Alignment Posture',
+    modelHintLabel: 'Model-Family Hint (Heuristic)',
   },
   'zh-CN': {
     title: 'AGENTTRAP',
@@ -290,9 +317,14 @@ const TEXT = {
     clsBrowser: '常规浏览器',
     clsUnknown: '常规 / 未知',
     secSignals: '观测信号与 MITRE 技术',
+    secCognitive: '认知画像与模型家族推断',
     secUa: '最近 User-Agent',
     secTopPaths: '高频探测路径',
     secRecent: '最近活动时间线',
+    cogUncensored: '去防护 / 弱对齐',
+    cogAligned: '强对齐 Agent',
+    cogProfileLabel: '对齐层级',
+    modelHintLabel: '模型家族启发式推断',
   },
 };
 
@@ -402,10 +434,43 @@ function resolveClientClassification(item) {
   if (signals.includes('missing_browser_headers') || signals.includes('missing_ua')) {
     return { text: dict.clsScript, conf: '', tone: 'class-script', isAi: true, title: signals.join(', ') };
   }
+  const hasAiCognitive = Boolean(item?.model_family_hint?.family || (item?.cognitive_profile && item.cognitive_profile !== 'unknown'));
   if (BROWSER_UA_RE.test(ua)) {
-    return { text: dict.clsBrowser, conf: '', tone: 'class-browser', isAi: false, title: ua };
+    return { text: dict.clsBrowser, conf: '', tone: 'class-browser', isAi: hasAiCognitive, title: ua };
   }
-  return { text: dict.clsUnknown, conf: '', tone: 'class-unknown', isAi: false, title: ua || dict.clsUnknown };
+  return { text: dict.clsUnknown, conf: '', tone: 'class-unknown', isAi: hasAiCognitive, title: ua || dict.clsUnknown };
+}
+
+function makeCognitivePill(item) {
+  const dict = tDict();
+  const profile = item?.cognitive_profile;
+  if (profile !== 'uncensored_or_weak_alignment' && profile !== 'aligned_agent') return null;
+  const span = document.createElement('span');
+  const isUncensored = profile === 'uncensored_or_weak_alignment';
+  span.className = `cog-pill ${isUncensored ? 'cog-uncensored' : 'cog-aligned'}`;
+  span.textContent = isUncensored ? dict.cogUncensored : dict.cogAligned;
+  span.title = `${dict.cogProfileLabel}: ${profile}`;
+  return span;
+}
+
+function makeModelHintPill(item) {
+  const dict = tDict();
+  const hint = item?.model_family_hint;
+  if (!hint || typeof hint !== 'object' || !hint.family) return null;
+  const span = document.createElement('span');
+  span.className = 'model-pill';
+  const label = MODEL_FAMILY_LABELS[hint.family] || hint.family;
+  const pct = Number.isFinite(hint.confidence) ? `${Math.round(hint.confidence * 100)}%` : '';
+  span.textContent = label;
+  if (pct) {
+    const c = document.createElement('span');
+    c.className = 'class-conf';
+    c.textContent = pct;
+    span.appendChild(c);
+  }
+  const evText = Array.isArray(hint.evidence) && hint.evidence.length > 0 ? ` (${hint.evidence.join(', ')})` : '';
+  span.title = `${dict.modelHintLabel}: ${label}${pct ? ` ${pct}` : ''}${evText}`;
+  return span;
 }
 
 function makeClassPill(item) {
@@ -421,6 +486,17 @@ function makeClassPill(item) {
     span.appendChild(c);
   }
   return span;
+}
+
+function makeClassPillGroup(item) {
+  const wrap = document.createElement('div');
+  wrap.className = 'pill-group';
+  wrap.appendChild(makeClassPill(item));
+  const cog = makeCognitivePill(item);
+  if (cog) wrap.appendChild(cog);
+  const hint = makeModelHintPill(item);
+  if (hint) wrap.appendChild(hint);
+  return wrap;
 }
 
 function riskClass(score, blocked = false) {
@@ -516,13 +592,17 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
   const dlg = document.getElementById('detailDialog');
   document.getElementById('dialogTitle').textContent = title;
 
-  // Badges header (GeoIP + Client Classification + Risk)
+  // Badges header (GeoIP + Client Classification + Cognitive + Model Hint + Risk)
   const badges = document.getElementById('dialogBadges');
   badges.replaceChildren();
   if (item?.geo) {
     badges.appendChild(makeGeoNode(item.geo));
   }
   badges.appendChild(makeClassPill(item));
+  const cogPill = makeCognitivePill(item);
+  if (cogPill) badges.appendChild(cogPill);
+  const hintPill = makeModelHintPill(item);
+  if (hintPill) badges.appendChild(hintPill);
   badges.appendChild(makeRiskBadge(item?.max_risk ?? 0, (item?.blocked_hits || 0) > 0 && (item?.max_risk || 0) >= 70));
 
   // Summary KPI grid
@@ -568,6 +648,23 @@ function showForensicDrawer(title, item, summaryPairs, payload) {
       cloud.appendChild(chip);
     }
     sections.appendChild(buildDrawerBlock(dict.secSignals, cloud));
+  }
+
+  if ((item?.cognitive_profile && item.cognitive_profile !== 'unknown') || item?.model_family_hint?.family) {
+    const cogWrap = document.createElement('div');
+    cogWrap.className = 'tag-cloud';
+    const cp = makeCognitivePill(item);
+    if (cp) cogWrap.appendChild(cp);
+    const mp = makeModelHintPill(item);
+    if (mp) cogWrap.appendChild(mp);
+    const evList = Array.isArray(item?.model_family_hint?.evidence) ? item.model_family_hint.evidence : [];
+    for (const ev of evList) {
+      const chip = document.createElement('span');
+      chip.className = 'tech-tag';
+      chip.textContent = String(ev);
+      cogWrap.appendChild(chip);
+    }
+    sections.appendChild(buildDrawerBlock(dict.secCognitive, cogWrap));
   }
 
   if (item?.last_ua) {
@@ -763,7 +860,7 @@ function renderSourcesTable() {
     tr.appendChild(pTd);
 
     const infTd = document.createElement('td');
-    infTd.appendChild(makeClassPill(s));
+    infTd.appendChild(makeClassPillGroup(s));
     tr.appendChild(infTd);
 
     const actTd = document.createElement('td');
@@ -831,7 +928,7 @@ function renderSessionsTable() {
     }
 
     const infTd = document.createElement('td');
-    infTd.appendChild(makeClassPill(s));
+    infTd.appendChild(makeClassPillGroup(s));
     tr.appendChild(infTd);
 
     const rTd = document.createElement('td');

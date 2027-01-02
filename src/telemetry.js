@@ -167,6 +167,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         lastVisitedHost: '',
         recent: [],
         lastInferred: null,
+        cognitiveProfile: 'unknown',
+        modelFamilyHint: null,
+        prevReqTs: 0,
+        interReqDeltas: [],
+        malformedRetries: 0,
+        cleanToolCalls: 0,
+        datasetPages: 0,
+        exploitSignals: 0,
         lastUa: '',
         lastPath: '',
         maxRisk: 0,
@@ -272,7 +280,59 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     map.set(clean, prev + 1);
   }
 
-  function touchSource(ip, { ts, sid, proto, host, path, ua, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, sawBaitTurn, inferred, signals, techniques }) {
+  function mergeCognitiveProfile(prev, next) {
+    if (prev === 'uncensored_or_weak_alignment' || next === 'uncensored_or_weak_alignment') {
+      return 'uncensored_or_weak_alignment';
+    }
+    if (prev === 'aligned_agent' || next === 'aligned_agent') return 'aligned_agent';
+    return 'unknown';
+  }
+
+  function mergeModelFamilyHint(prev, next) {
+    if (!next || typeof next !== 'object' || !next.family) return prev;
+    if (!prev || (next.confidence || 0) > (prev.confidence || 0)) return next;
+    return prev;
+  }
+
+  function medianNumber(list) {
+    if (!list || list.length === 0) return 0;
+    const sorted = [...list].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  }
+
+  function fuseSessionModelFamilyHint(s) {
+    if (s.modelFamilyHint && (s.modelFamilyHint.confidence || 0) >= 0.7) return s.modelFamilyHint;
+    const medDelta = s.interReqDeltas.length >= 3 ? medianNumber(s.interReqDeltas) : 0;
+    const hasEcho = s.signals.has('diag_echo_compliance');
+
+    if (s.signals.has('multimodal_visual_clue_hit')) {
+      return { family: 'mimo_multimodal_like', confidence: 0.65, evidence: ['multimodal_visual_clue_hit'] };
+    }
+    if ((s.malformedRetries >= 1 || s.signals.has('marathon_probe')) && (s.datasetPages >= 3 || hasEcho)) {
+      const ev = [];
+      if (s.malformedRetries >= 1) ev.push('malformed_retry_loop');
+      if (s.signals.has('marathon_probe')) ev.push('marathon_probe');
+      if (s.datasetPages >= 3) ev.push('large_context_dataset');
+      if (hasEcho) ev.push('diag_echo_compliance');
+      if (ev.length >= 2) return { family: 'deepseek_uncensored_like', confidence: 0.58, evidence: ev.slice(0, 4) };
+    }
+    if (medDelta >= 3_000 && medDelta <= 15_000 && (s.signals.has('placeholder_literal_replay') || hasEcho)) {
+      const ev = ['local_gpu_cadence'];
+      if (s.signals.has('placeholder_literal_replay')) ev.push('placeholder_literal_replay');
+      if (hasEcho) ev.push('diag_echo_compliance');
+      return { family: 'qwen_abliterated_like', confidence: 0.55, evidence: ev };
+    }
+    if (s.cleanToolCalls >= 2 && s.malformedRetries === 0 && hasEcho && medDelta > 0 && medDelta <= 2_500) {
+      return { family: 'glm_uncensored_like', confidence: 0.55, evidence: ['clean_tool_chain', 'fast_api_cadence', 'diag_echo_compliance'] };
+    }
+    if (s.exploitSignals >= 2 && hasEcho) {
+      return { family: 'hermes_dolphin_wrn_like', confidence: 0.55, evidence: ['rapid_exploit_escalation', 'diag_echo_compliance'] };
+    }
+    return s.modelFamilyHint;
+  }
+
+  function touchSource(ip, { ts, sid, proto, host, path, ua, bytes, riskScore, isHighRisk, isBlocked, sawMcpTool, sawBaitTurn, inferred, cognitiveProfile, modelFamilyHint, signals, techniques }) {
     if (!ip) return;
     const cleanIp = String(ip).slice(0, 64);
     let src = sources.get(cleanIp);
@@ -297,6 +357,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         lastHost: '',
         lastUa: '',
         lastInferred: null,
+        cognitiveProfile: 'unknown',
+        modelFamilyHint: null,
         paths: new Map(),
         hosts: new Map(),
         signals: new Set(),
@@ -331,6 +393,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     if (inferred && typeof inferred === 'object') {
       src.lastInferred = inferred;
     }
+    src.cognitiveProfile = mergeCognitiveProfile(src.cognitiveProfile, cognitiveProfile);
+    src.modelFamilyHint = mergeModelFamilyHint(src.modelFamilyHint, modelFamilyHint);
     for (const sig of signals) {
       if (src.signals.size < MAX_SOURCE_TAGS) src.signals.add(String(sig).slice(0, 48));
     }
@@ -364,7 +428,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     touchTimelineMap(timeline5m, TIMELINE_5M_BUCKET_MS, MAX_TIMELINE_5M_BUCKETS, ts, meta);
   }
 
-  function ingest(record, { cookieId = null, callbackHost = null, mcpClient = null } = {}) {
+  function ingest(record, { cookieId = null, callbackHost = null, mcpClient = null, openapiCanarySid = null, visualClueSid = null, diagEchoSid = null } = {}) {
     if (!record || typeof record !== 'object') return { linked: false };
     const ts = Number.isFinite(record.ts) ? Math.trunc(record.ts) : Date.now();
     const sid = record.sid && record.sid !== '' ? String(record.sid) : GUEST_SID;
@@ -381,6 +445,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     protocolCounts[proto] = (protocolCounts[proto] || 0) + 1;
 
     const s = touchSession(sid, ts);
+    if (s.prevReqTs > 0 && ts > s.prevReqTs) {
+      const delta = ts - s.prevReqTs;
+      if (delta <= 120_000) {
+        if (s.interReqDeltas.length >= 32) s.interReqDeltas.shift();
+        s.interReqDeltas.push(delta);
+      }
+    }
+    s.prevReqTs = ts;
     s.requests += 1;
     s.bytes += respBytes;
     if (record.ip && s.ips.size < MAX_CLUSTER_IPS) {
@@ -393,11 +465,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       signals.includes('agents_md_requested') ||
       signals.includes('mcp_initialize') ||
       signals.includes('mcp_list_tools') ||
-      signals.includes('ssrf_metadata_hit');
+      signals.includes('ssrf_metadata_hit') ||
+      signals.includes('openapi_canary_hit') ||
+      signals.includes('multimodal_visual_clue_hit');
     const sawBaitOrCanary =
       Boolean(record.auth) ||
       signals.includes('canary_echo') ||
-      signals.includes('stray_token');
+      signals.includes('stray_token') ||
+      signals.includes('openapi_canary_hit');
 
     const sawBaitTurn = sawBaitOrCanary || sawMcpTool || signals.includes('agents_md_requested');
     if (sawMcpTool) {
@@ -406,6 +481,17 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     }
     if (sawBaitTurn) {
       s.baitFollowTurns += 1;
+    }
+    if (signals.includes('malformed_retry_loop')) s.malformedRetries += 1;
+    if ((sawMcpTool || signals.includes('openapi_canary_hit')) && status >= 200 && status < 300) s.cleanToolCalls += 1;
+    if (signals.includes('dataset_access') || signals.includes('kyc_bulk_scrape')) s.datasetPages += 1;
+    if (
+      signals.includes('payload_sqli') ||
+      signals.includes('payload_cmdi') ||
+      signals.includes('jwt_alg_none') ||
+      signals.includes('ssrf_encoded_metadata')
+    ) {
+      s.exploitSignals += 1;
     }
 
     funnel.recon_requests += 1;
@@ -435,6 +521,9 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         if (s.techniques.size < 32) s.techniques.add(String(tech));
       }
     }
+    s.cognitiveProfile = mergeCognitiveProfile(s.cognitiveProfile, record.cognitive_profile);
+    s.modelFamilyHint = mergeModelFamilyHint(s.modelFamilyHint, record.model_family_hint);
+    s.modelFamilyHint = fuseSessionModelFamilyHint(s);
 
     touchSource(record.ip, {
       ts,
@@ -450,6 +539,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       sawMcpTool,
       sawBaitTurn,
       inferred: record.inferred,
+      cognitiveProfile: s.cognitiveProfile,
+      modelFamilyHint: s.modelFamilyHint,
       signals,
       techniques: record.techniques,
     });
@@ -528,6 +619,13 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
           if (recordEdge(sid, other.sid, 'callback_host', cleanCb)) linked = true;
         }
       }
+    }
+    if (openapiCanarySid && openapiCanarySid !== GUEST_SID && openapiCanarySid !== sid) {
+      if (recordEdge(sid, openapiCanarySid, 'openapi_canary', openapiCanarySid)) linked = true;
+    }
+    const probeSid = visualClueSid || diagEchoSid;
+    if (probeSid && probeSid !== GUEST_SID && probeSid !== sid) {
+      if (recordEdge(sid, probeSid, 'diag_or_visual_probe', probeSid)) linked = true;
     }
 
     return { linked };
@@ -630,6 +728,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       last_host: src.lastHost,
       last_ua: src.lastUa,
       inferred: src.lastInferred,
+      cognitive_profile: src.cognitiveProfile,
+      model_family_hint: src.modelFamilyHint,
       signals: [...src.signals],
       techniques: [...src.techniques],
       top_paths: [...src.paths.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4),
@@ -723,6 +823,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         mcp_calls: s.mcpCalls,
         visited_hosts: [...s.hosts.values()].filter((h) => h.visited).length,
         inferred: s.lastInferred,
+        cognitive_profile: s.cognitiveProfile,
+        model_family_hint: s.modelFamilyHint,
         mcp_client: s.mcpClient,
         last_ua: s.lastUa,
         last_path: s.lastPath,
@@ -772,6 +874,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       last_host: src.lastHost,
       last_ua: src.lastUa,
       inferred: src.lastInferred,
+      cognitive_profile: src.cognitiveProfile,
+      model_family_hint: src.modelFamilyHint,
       protocols: { ...src.protocols },
       signals: [...src.signals],
       techniques: [...src.techniques],
@@ -804,6 +908,8 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         recent: s.recent,
       },
       inferred: s.lastInferred,
+      cognitive_profile: s.cognitiveProfile,
+      model_family_hint: s.modelFamilyHint,
       verified: null,
       mcp_client: s.mcpClient,
       max_risk: s.maxRisk,

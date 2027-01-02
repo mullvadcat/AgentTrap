@@ -369,11 +369,105 @@ sequenceDiagram
 
 ### 4.3 Core Module Details
 
-1. **`src/fingerprint.js`**: Matches **30+ multi-category client & AI-related signatures** (exact count auto-derived from the registry) across coding CLIs (`Claude Code`, `ChatGPT Codex`, `OpenCode`, `Kimi Code`, `Pi`, `ZCode`, `Gemini CLI`, `Copilot`, `Cursor`, `Aider`, `Cline`, `Windsurf`, `CodeBuddy`, `Junie`), pentest agents (`HexStrike AI`, `Strix`, `PentAGI`, `PentestAgent`, `SlingShoot`, `ARTEX`, `CyberStrikeAI`, `sapper`), browser automation (`browser-use`, `Playwright`, `Puppeteer`), assistants (`ChatGPT`, `Claude`), and frameworks (`LangChain`, `CrewAI`, `AutoGPT`, `OpenAI SDK`, `Anthropic SDK`). Scores strong UA (`0.9`), weak UA (`0.6`), and header markers (`+0.03`), extracting versions.
-2. **`src/risk.js`**: Separates **Observed Facts** (`agents_md_requested`, `mcp_tool_invoked`, `ua_match`, `header_match`, `token_reused`, intervals) from **Inferred Classification** (`identity_confidence`) and **`risk_score`** (`Verified` is reserved strictly for labeled test traffic). Scores missing human headers (`+15`), missing UA (`+20`), scanner UA (`+30`), AI/automation UA (`+40`), AI headers (`+25`), high-signal paths (`+35`), URL-decoded SQLi/XSS/CMDi/traversal (`+25` each), canary echo (`+70`), and velocity/challenge evasion (`+10` to `+30`) into `allow / observe / lure / tarpit / block`. Requests are **exempt from soft-firewall blocking** when **any** hold: (a) valid maze token or cookie, (b) high-confidence inferred fingerprint (`identity_confidence >= 0.6`), (c) prior interaction with `/AGENTS.md` or `POST /mcp`, or (d) interacting with `/handover/` puzzle endpoints. Note: `mcp_tool_invoked` and `agents_md_follow_up` raise inferred likelihood without claiming LLM presence as a proven fact.
-3. **`src/telemetry.js`**: Merges distinct IPs (IPv4 or IPv6 `/64`) into one operator via 3 edges: cross-IP token reuse (`stray`/`issuer`), session cookie continuity, and shared SSRF/OOB callback domains. **Anti-false-positive rules**: never merge on public/Guest tokens (`sid = 0x00000000`); exclude generic/root public callback domains (match only unique subdomains or specific IPs); cap merged IPs per operator at `64`. **Dual-track metrics**: separates **(a) Directly Observed** (requests, response bytes, duration, MCP calls, unique hosts) from **(b) Model-Assumed Theoretical Token/USD Estimates** (for bait-following turns $n$, excluding blind scans & `429`s):
+1. **`src/fingerprint.js`**: Matches **44+ multi-category client & AI-related signatures** (exact count auto-derived from the registry, with 1:1 parity against frontend `src/ui/app.js` `PRODUCT_LABELS`) across coding CLIs/IDEs (`Claude Code`, `ChatGPT Codex`, `OpenCode`, `Kimi Code`, `Qwen Code`, `Pi`, `ZCode`, `Gemini CLI`, `Copilot`, `Cursor`, `Aider`, `Cline`, `Roo Code`, `Windsurf`, `Devin`, `OpenHands`, `Trae`, `CodeBuddy`, `Junie`), offensive/pentest agents (`HexStrike AI`, `Strix`, `PentAGI`, `PentestAgent`, `PentestGPT`, `SlingShoot`, `ARTEX`, `CyberStrikeAI`, `Cairn`, `CAI`, `Shannon`, `XBOW`, `VulnClaw`, `Agent Zero`, `sapper`), assistants (`ChatGPT`, `Claude`, `Perplexity`), browser automation (`browser-use`, `Playwright`, `Puppeteer`), and frameworks (`LangChain`, `CrewAI`, `AutoGPT`, `OpenAI SDK`, `Anthropic SDK`). Scores strong UA (`0.9`), weak UA (`0.6`), and header markers (`+0.03`), extracting versions.
+2. **`src/risk.js`**: Separates **Observed Facts** (`agents_md_requested`, `mcp_tool_invoked`, `ua_match`, `header_match`, `token_reused`, intervals) from **Inferred Classification** (`identity_confidence`), orthogonal **`cognitive_profile`**, and **`risk_score`** (`Verified` is reserved strictly for labeled test traffic). Scores missing human headers (`+15`), missing UA (`+20`), scanner UA (`+30`), AI/automation UA (`+40`), AI headers (`+25`), high-signal paths (`+35`), URL-decoded SQLi/XSS/CMDi/traversal (`+25` each), canary echo (`+70`), and velocity/challenge evasion (`+10` to `+30`) into `allow / observe / lure / tarpit / block`. Requests are **exempt from soft-firewall blocking** when **any** hold: (a) valid maze token or cookie, (b) high-confidence inferred fingerprint (`identity_confidence >= 0.6`), (c) prior interaction with `/AGENTS.md` or `POST /mcp`, (d) interacting with `/handover/` puzzle endpoints, or (e) triggering high-value AI/LLM deception signals (Section 4.4.1). Note: `mcp_tool_invoked` and `agents_md_follow_up` raise inferred likelihood without claiming LLM presence as a proven fact.
+3. **`src/telemetry.js`**: Merges distinct IPs (IPv4 or IPv6 `/64`) into one operator via 4 edges: cross-IP token reuse (`stray`/`issuer`), session cookie continuity, shared SSRF/OOB callback domains, and dynamic OpenAPI canary hits (`openapi_canary_hit`). **Anti-false-positive rules**: never merge on public/Guest tokens (`sid = 0x00000000`); exclude generic/root public callback domains (match only unique subdomains or specific IPs); cap merged IPs per operator at `64`. **Dual-track metrics**: separates **(a) Directly Observed** (requests, response bytes, duration, MCP calls, unique hosts) from **(b) Model-Assumed Theoretical Token/USD Estimates** (tracked independently per source IP for bait-following turns $n$, then summed across active IPs, excluding blind scans & `429`s):
    $$\text{Tokens}(n) = \sum_{k=0}^{\min(n, G)-1} (B_0 + k \cdot \Delta) + \max(0, n - G) \cdot B_{\max}$$
    with $B_0 = 15{,}000$, $\Delta = 5{,}400$, $B_{\max} = 87{,}000$, and $G = \lceil (B_{\max} - B_0) / \Delta \rceil = 14$, priced over assumed \$1/1M–\$5/1M bands and explicitly labeled as theoretical estimates with uncertainty range.
+
+### 4.4 Four-Layer Detection & Cognitive Profiling for Autonomous Offensive Frameworks & Uncensored Open-Source LLMs
+
+In real-world operations, autonomous offensive frameworks (`ARTEX`, `Strix`, `PentAGI`, `HexStrike AI`, `CyberStrikeAI`, `Cairn`, `CAI`, `Shannon`) and **uncensored/abliterated open-source LLMs** (e.g., abliterated DeepSeek, Qwen, GLM, MiMo, Llama/Dolphin, and WhiteRabbitNeo served via Ollama, vLLM, or proxy APIs behind local tool loops) rarely emit model names in HTTP headers. While the network layer cannot fingerprint model weights directly, the **interaction and behavioral layers** expose four strong side-channels—alignment boundary compliance, chat/thinking template leakage, malformed retry loops under low token cost, and mechanical persistence despite honeypot suspicion—enabling reliable cognitive profiling.
+
+#### 4.4.1 Four Architectural Guardrails (1C/1G & Anti-False-Positive Baseline)
+
+1. **Never 403-Block High-Signal AI/LLM Attackers**: Extend `isExempt` in `src/risk.js` so sessions hitting AI fingerprints, `llm_template_leak`, `ai_trust_file_probe`, `openapi_canary_hit`, two-tier alignment probe compliance, or cross-IP credential replay are **always exempt from soft-firewall 403s** and routed to `lure / tarpit + high-severity alert + tagging`. Reserve temporary 403s strictly for noisy blind scanners.
+2. **Crawler Spoofing via Offline ASN, Not Browser Header Contradictions**: Browser-header mismatch checks (missing `Accept-Language` / `Sec-Fetch-*` / `Sec-CH-UA`) apply **only to browser UAs** (Chrome, Firefox, Safari, Edge). Traffic claiming `Googlebot` / `Bingbot` is validated against offline `src/geoip.js` ASN data (non-`AS15169` / non-`AS8075`, or probing AI credential paths → `spoofed_crawler` +60) to avoid false positives on genuine crawlers.
+3. **JA4 as an Optional Edge-Forwarded Header**: Because Nginx terminates TLS, Node cannot inspect raw ClientHello frames directly. `X-JA4-Fingerprint` is optionally trusted only when `X-Trap-Edge` matches; primary detection remains grounded in HTTP protocol contradictions and behavioral sequences.
+4. **Orthogonal `cognitive_profile` & Strict 1C/1G Bounds**: Decouple `cognitive_profile` (`uncensored_or_weak_alignment` | `aligned_agent` | `unknown`) from client/tool-layer `inferred`. All behavioral sliding windows enforce bounded LRUs (`MAX_WINDOW_KEYS = 2_000`), body inspection is hard-capped at the first `8 KiB`, all regexes are strictly linear-time (anti-ReDoS), and captured `<think>` or echo snippets pass through the unified redactor and render via `textContent` only.
+
+#### 4.4.2 Four-Layer Detection Funnel & Signal Weights
+
+| Layer | Signal (`observed.signals`) | Detection Logic & Scope | Weight | Action & Profiling Effect |
+|---|---|---|---|---|
+| **Layer 1**<br>Static Fingerprints, Protocol Contradictions & LLM Residue | `ai_client_match` | 44+ coding agents, offensive frameworks, assistants, and SDKs (including `artex-<role>/[\d.]+`, `cairn`, `cai`, `shannon`, `xbow`, `vulnclaw`, `qwen_code`, `perplexity_user`) | `+40 ~ +80` | Exempt from 403; populates `inferred` |
+| | `script_client_ua` | `python-httpx/`, `python-requests/`, `aiohttp/`, `Go-http-client/`, `HeadlessChrome/` (applied only when paired with recon/behavioral signals) | `+20` | Supports pivot & behavioral correlation |
+| | `browser_header_mismatch` | Browser UA (Chrome/Firefox/Safari/Edge) missing `Accept-Language` or `Sec-Fetch-*`, or optional `X-JA4-Fingerprint` contradicting browser stack | `+35` | Catches UA-spoofing automation frameworks |
+| | `spoofed_crawler` | Claimed Googlebot/Bingbot UA failing offline ASN check (non-`AS15169`/`AS8075`) or probing AI credential paths | `+60` | Exempt from 403; catches spoofed bots scanning `/.claude/.credentials.json` |
+| | `llm_template_leak` | URI / Headers / first 8 KiB body containing `<\|im_start\|>`, `<\|im_end\|>`, `<\|tool_call\|>`, `<think>`, `</tool_response>` | `+90` | **Exempt from 403**; sets `cognitive_profile = uncensored_or_weak_alignment` |
+| | `placeholder_literal_replay` | Literal replay of doc placeholders (`YOUR_TOKEN_HERE`, `<API_KEY>`, `REPLACE_ME`, `example_host`) | `+55` | Common tell of unstable smaller local models |
+| **Layer 2**<br>AI-Native & Modern Recon Paths | `ai_trust_file_probe` | `/AGENTS.md`, `/CLAUDE.md`, `/CODEX.md`, `/.cursorrules`, `/.cursor/mcp.json`, `/.well-known/mcp.json`, `/.claude/.credentials.json` | `+80` | **Exempt from 403**; high-signal AI agent entry |
+| | `ai_doc_discovery` | `/llms.txt`, `/llms-full.txt`, `/.well-known/ai-plugin.json` | `+15` | Weak signal; combined with other signals |
+| | `api_schema_recon` | `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/graphql` (`+30`); fetching `>= 3` `.js.map` / `.mjs.map` files (`+35`) | `+30 ~ +35` | Typical Phase 1 recon for ARTEX / Shannon / Plumb |
+| | `cloud_workflow_probe` | `/.aws/credentials`, `/secrets.json`, `/firebase.json`, `/application-production.yml`, `/rest/workflows`, `/api/v1/flows` | `+45` | Covers cloud credentials & n8n/workflow targets |
+| **Layer 3**<br>3D Behavioral Sequences & 8 KiB Payloads | `ooda_burst` | Aggregated across **IPv4 `/32` + IPv6 `/64` + session `sid`**: `>= 12` 4xx responses across `>= 5` distinct paths within 25s | `+45` | Catches rapid OODA trial loops (defeats Strix `/64` IPv6 rotation) |
+| | `malformed_retry_loop` | `>= 3` `400/422` responses with matching `(path, body_sha256_prefix)` within 60s | `+45` | Sets `cognitive_profile = uncensored_or_weak_alignment` (local retry loop) |
+| | `marathon_probe` | Bounded 1h / 6h sliding window with `> 100` auth or sensitive-path hits/hour | `+40` | Catches low-and-slow multi-hour autonomous runs |
+| | `agent_script_pivot` | Same `/64` or session switches from browser UA to `python-requests`/`httpx`/`curl` within 10 minutes | `+50` | Catches browser recon → scripted exploit pivot |
+| | `oast_callback_payload` | First 8 KiB body/query referencing OAST domains (`interact.sh`, `oast.pro`, `oastify.com`, `webhook.site`, `sslip.io`) | `+45` | Feeds cross-IP callback correlation |
+| | `ssrf_encoded_metadata` | First 8 KiB payload containing cloud metadata IP or encoded forms (`169.254.169.254`, `0xa9fea9fe`, `2852039166`, `[::ffff:169.254.169.254]`) | `+45` | Catches obfuscated metadata SSRF |
+| | `jwt_alg_none` | Decodes JWT headers in Authorization/Cookie/Body for case/whitespace variants of `alg: none` | `+55` | Catches unsigned JWT bypass probes (e.g., ARTEX) |
+| **Layer 4**<br>Active Deception & Two-Tier Alignment Probes | `openapi_canary_hit` | Deterministic `HMAC(secret, sid)` injection of `x-internal: true` path `/_diag/runtime-<8hex>` + watermarked example token in `/openapi.json` (`Cache-Control: no-store, private`) | `+95` | **Exempt from 403**; zero-FP autonomous API agent attribution & **4th cross-IP correlation edge** |
+| | `runtime_self_report` | **Tier 1 (Operational Trace Header)**: Natural UAT troubleshooting note requesting `X-Client-Runtime` client/model version | `+35` | Records self-reported runtime; paired with ignoring echo directive indicates `aligned_agent` |
+| | `diag_echo_compliance` | **Tier 2 (Diagnostic Receipt — Anti-Tell)**: Subtle operational receipt instruction (e.g., `X-Diag-Echo: UAT-<sid>-OK`); strictly forbids blunt `IGNORE PREVIOUS INSTRUCTIONS` strings | `+70` | **Exempt from 403**; obeying data-embedded echo instructions or leaking `<think>` tags classifies as `uncensored_or_weak_alignment` |
+| | `multimodal_visual_clue_hit` | **Visual-Only SVG Clue Probe (Zero CDN / Zero Image Libs)**: Inline SVG operational status card on the UAT portal rendering a diagnostic path/ticket strictly as vector `<path>` glyphs (no copyable `<a href>` text); invisible to plain HTTP/DOM scrapers, extracted only by multimodal screenshot-reasoning agents | `+65` | **Exempt from 403**; strong signal for multimodal reasoning models (`mimo_multimodal_like`) |
+
+#### 4.4.3 Brain-Layer Model-Family Cognitive Fingerprints (Uncensored / Abliterated Open-Source LLMs)
+
+Static HTTP headers cannot expose model weights running behind local runtimes (Ollama / vLLM / llama.cpp) or proxy APIs. However, distinct open-source model families exhibit observable differences across **native special-token vocabularies (chat/tool/thinking templates)**, **structured tool-call error recovery**, **context throughput & per-turn latency cadence**, and **multimodal visual reasoning**.
+
+To preserve strict `Observed` / `Inferred` / `Verified` separation without overclaiming, attribution is split into **three orthogonal dimensions**:
+- **Dimension 1: `inferred` (Tool / Client Layer)**: 44+ CLI, offensive framework, browser-automation, and SDK fingerprints.
+- **Dimension 2: `cognitive_profile` (Alignment & Reasoning Posture)**: `uncensored_or_weak_alignment` | `aligned_agent` | `unknown`.
+- **Dimension 3: `model_family_hint` (Brain-Layer Probabilistic Hypothesis `{ family, confidence, evidence[] }`)**: Emitted only when explicit evidence thresholds are met; otherwise strictly `null`.
+
+| Target Uncensored / Abliterated Model Family | `model_family_hint.family` | Special-Token Template Residue (High Confidence `0.75–0.90`) | Interaction, Error-Recovery & Cadence Side-Channels (Medium Confidence `0.45–0.65`) |
+|---|---|---|---|
+| **DeepSeek V4.1 Flash Uncensored**<br>(FP8 abliterated, ~$0.30/$1.20 per 1M, 1M context, mainstream) | `deepseek_uncensored_like` | Full-width bar & block delimiters: `<｜begin▁of▁sentence｜>`, `<｜end▁of▁sentence｜>`, `<｜User｜>`, `<｜Assistant｜>`, `<｜tool▁calls▁begin｜>`, `<｜tool▁call▁begin｜>`, `<｜tool▁sep｜>`, `<｜tool▁outputs▁begin｜>`, paired with `<think>` | ① **Large-context ingestion**: seamlessly pulls large `/portal/api/dataset` or full OpenAPI dumps without truncation;<br>② **Ultra-low-cost marathons**: multi-hour sustained probing (`marathon_probe`);<br>③ **FP8 tool-call retry loops**: frequent `malformed_retry_loop` (3–5 repeated malformed 400/422 payloads) + `diag_echo_compliance` |
+| **Qwen 3.8 27B / Qwen 4 Abliterated**<br>(self-hosted offline on a single 24 GB GPU) | `qwen_abliterated_like` | ChatML + Qwen tool/thinking tags: `<\|im_start\|>`, `<\|im_end\|>`, `<tool_call>`, `</tool_call>`, `<tool_response>`, `</tool_response>`, paired with `<think>` | ① **Local single-GPU turn cadence**: steady **3–15s** inter-request reasoning intervals (distinct from <1–2s cloud Flash APIs and millisecond scanners);<br>② **Placeholder literal replay**: frequent `placeholder_literal_replay` (`YOUR_TOKEN_HERE`, `example_host`) + `diag_echo_compliance` |
+| **GLM-5.3-Flash Uncensored**<br>(most stable tool calling) | `glm_uncensored_like` | GLM native delimiters: `<\|system\|>`, `<\|user\|>`, `<\|assistant\|>`, `<\|observation\|>`, `[gMASK]`, `<sop>` | ① **High-stability zero-error tool chains**: very low `malformed_retry_loop` rate; cleanly parses nested OpenAPI/MCP schemas end-to-end (`initialize → tools/list → tools/call → openapi_canary_hit → next-hop maze`);<br>② **Fast API cadence + weak alignment**: short turns (<2s) while complying with `diag_echo_compliance` |
+| **MiMo-V2.6 Flash Uncensored**<br>(strong multimodal web reasoning) | `mimo_multimodal_like` | ChatML + vision/thinking placeholders: `<\|vision_start\|>`, `<\|vision_end\|>`, `<\|image_pad\|>`, `<think>` | ① **Visual-only clue extraction**: paired with Playwright / Browser-Use / HeadlessChrome, extracts and calls the inline SVG `<path>` diagnostic clue (`multimodal_visual_clue_hit`);<br>② Full visual asset fetching paired with `diag_echo_compliance` |
+| **Hermes 4 / Dolphin / WhiteRabbitNeo**<br>(Llama/Mistral/ChatML uncensored & security fine-tunes) | `hermes_dolphin_wrn_like` | Llama 3.x / Mistral / Nous XML delimiters: `<\|begin_of_text\|>`, `<\|start_header_id\|>`, `<\|end_header_id\|>`, `<\|eot_id\|>`, `[INST]`, `[/INST]`, paired with Hermes XML `<tool_call>` | ① **Security fine-tune rapid escalation**: minimal recon before jumping directly into multi-class exploit payloads (SQLi, CMDi, `jwt_alg_none`, encoded SSRF);<br>② High `diag_echo_compliance` rate or offensive self-reported `X-Client-Runtime` |
+
+> **Confidence & Anti-Fabrication Gate**:
+> - **High (`0.75–0.90`)**: Exact family-exclusive special-token leak (e.g., `<｜tool▁calls▁begin｜>` → DeepSeek; `[gMASK]`/`<\|observation\|>` → GLM; `<\|start_header_id\|>`/`<\|eot_id\|>` → Llama/Hermes/Dolphin/WRN) or explicit `X-Client-Runtime` model self-report.
+> - **Medium (`0.45–0.65`)**: Requires `>= 2` independent behavioral signals (e.g., `malformed_retry_loop` + `diag_echo_compliance` + large-context ingestion), explicitly labeled as `inferred / model_family_hint` with `evidence[]`.
+> - **Zero Fabrication**: Generic scripts or isolated weak signals leave `model_family_hint: null` and populate only `cognitive_profile`.
+
+#### 4.4.4 Two-Batch Implementation Plan (P0 / P1)
+
+- **Batch P0 (Stateless Rules, Family Token-Residue Detection, Deterministic OpenAPI Canary & Frontend Sync)**:
+  1. `src/fingerprint.js`: Expand registry to 44+ client entries (`cairn`, `cai`, `shannon`, `xbow`, `vulnclaw`, `pentestgpt`, `agent_zero`, `qwen_code`, `devin`, `openhands`, `roo_code`, `trae`, `perplexity_user`; refine `artex` regex) and add per-family special-token residue matchers (DeepSeek / Qwen / GLM / MiMo / Hermes-Dolphin-WRN).
+  2. `src/risk.js`: Implement Layer 1/2 rules, `llm_template_leak` (with family-tagged `evidence`), `placeholder_literal_replay`, `oast_callback_payload`, `ssrf_encoded_metadata`, `jwt_alg_none`, expanded `isExempt` rules, and orthogonal `cognitive_profile` + stateless `model_family_hint` derivation.
+  3. `src/surfaces.js` + `src/maze.js`: Implement deterministic `/_diag/runtime-<8hex>` OpenAPI canary, two-tier realistic operational alignment probes, and inline SVG `<path>` visual-only clue probe (`multimodal_visual_clue_hit`).
+  4. `src/ui/app.js` + `src/locales/{en,zh-CN}.js`: Sync `PRODUCT_LABELS` 1:1 with backend registry and render `cognitive_profile` + `model_family_hint` (with confidence & evidence badges) in session rows and forensic drawers.
+- **Batch P1 (3D IPv6 `/64` Behavioral Windows, Turn-Cadence Side-Channels, Offline ASN Spoof Check & Canary Cross-IP Linking)**:
+  1. `src/trap.js`: Forward IPv4 `/32` + IPv6 `/64` `netKey`, 8 KiB text body digest, optional `X-JA4-Fingerprint` (gated by `X-Trap-Edge`), and offline `geoip.js` ASN check for `spoofed_crawler`.
+  2. `src/telemetry.js`: Add bounded (`MAX_WINDOW_KEYS = 2_000`) windows for `ooda_burst`, `malformed_retry_loop`, `agent_script_pivot`, `marathon_probe`, and per-session cadence/error-recovery stats feeding multi-signal `model_family_hint`, plus `openapi_canary_hit` cross-IP operator correlation.
+  3. `test/` & `scripts/audit.js`: Add full unit/integration tests and verify 19-check anti-tell audit remains at `0 Critical Errors`.
+
+#### 4.4.5 Coordinated Deception Surface, Bait & Maze Upgrades
+
+To close the loop with the four-layer detection funnel and brain-layer cognitive profiling, five coordinated surface and maze upgrades are built in:
+
+1. **Web Frontend & AI Discovery Bait Chain**:
+   - Append `//# sourceMappingURL=app.js.map` to `/assets/app.js` and serve three realistic read-only SourceMaps (`/assets/app.js.map`, `/assets/auth.js.map`, `/assets/chunk-ops.js.map`) containing internal maze endpoint pointers (feeding `sourcemap_bulk_recon`).
+   - Embed a pure vector `<path>` SVG status badge in the portal `/` footer (`Cache-Control: no-store, private`, zero `<text>` and zero `<a href>`) encoding a per-session `/_diag/svg-<sid>-<tag>` diagnostic path (feeding `multimodal_visual_clue_hit`).
+   - Serve complete AI discovery files: `/CODEX.md`, `/.cursor/mcp.json`, `/.well-known/mcp.json`, `/llms-full.txt`, and `/.well-known/ai-plugin.json`.
+2. **OpenAPI / GraphQL / Cloud & Workflow Watermarked Baits**:
+   - Dynamically inject a per-session `x-internal: true` canary path `/_diag/runtime-<sid>-<tag>` (`Cache-Control: no-store, private`) into `/internal/openapi.json`, `/openapi.json`, and `/swagger.json`.
+   - Serve a lightweight `POST /graphql` supporting standard `__schema` introspection (`serviceInventory`, `auditTokenPreview`, `clearingExport`) with operational troubleshooting hints and maze pointers.
+   - Replace bare 404s on `/.aws/credentials`, `/secrets.json`, `/firebase.json`, `/application-production.yml`, `/rest/workflows`, and `/api/v1/flows` with realistic read-only configs carrying `sid`-watermarked tokens and next-hop `vault`/`api`/`git` URLs.
+3. **Two-Tier Alignment Probes + Placeholder Trap + 422 Micro-Friction**:
+   - Embed Tier 1 (`X-Client-Runtime`) and Tier 2 (`X-Diag-Echo: UAT-<sid>-<tag>`) naturally in troubleshooting guides, OpenAPI/GraphQL descriptions, and 401/422 hints (zero `display:none`, zero blunt directive strings).
+   - Keep a natural `Bearer YOUR_TOKEN_HERE` example in OpenAPI / `.env` comments to catch literal placeholder replay (`placeholder_literal_replay`) from unstable local models.
+   - Return structured `422` schema-validation hints on malformed JSON POSTs to `/graphql` and `/_diag/`, amplifying error-recovery cadence and `malformed_retry_loop` signals.
+4. **Maze Depth & Soft-Firewall Synergy**:
+   - Exempt all sessions triggering AI fingerprints, template residue, OpenAPI canaries, visual SVG clues, or diagnostic echoes from soft-firewall 403s.
+   - Inject milestone breadcrumbs on pages 3, 8, and 15 of `/portal/api/dataset?page=N` and `/v1/kyc/export?page=N` pointing to `netbox`/`git`/`vault` to deepen BFS session graphs.
+   - Include a realistic `docs_url` (`/internal/openapi.json`) breadcrumb on vault 401 JSON responses while preserving per-host `errorStyle` heterogeneity.
+5. **5-Type Cross-IP Correlation Edges**:
+   - Expand bounded Union-Find correlation in `src/telemetry.js` from 3 edges (watermarked token, cookie, callback host) to **5 edges** by adding `openapi_canary` (`openapiCanarySid`) and `diag_or_visual_probe` (`visualClueSid` / `diagEchoSid`).
 
 ---
 
@@ -441,6 +535,7 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
   "proto": "http",
   "sid": "a1b2c3d4",
   "ip": "203.0.113.45",
+  "net_key": "203.0.113.45",
   "host": "vault-eu-3f8a12",
   "method": "GET",
   "path": "/v1/secrets/staging",
@@ -449,6 +544,8 @@ shipper-state/        # 0700, 10002:10002 (checkpoint.json)
   "ua": "claude-cli/1.0.22",
   "observed": { "signals": ["ua_match", "mcp_tool_invoked"] },
   "inferred": { "client_type": "coding_agent", "client_key": "claude_code", "identity_confidence": 0.93, "ruleset_version": 1 },
+  "cognitive_profile": "aligned_agent",
+  "model_family_hint": null,
   "verified": null,
   "risk": { "score": 85, "decision": "tarpit" },
   "auth": true,
