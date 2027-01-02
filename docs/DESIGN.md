@@ -469,6 +469,43 @@ To close the loop with the four-layer detection funnel and brain-layer cognitive
 5. **5-Type Cross-IP Correlation Edges**:
    - Expand bounded Union-Find correlation in `src/telemetry.js` from 3 edges (watermarked token, cookie, callback host) to **5 edges** by adding `openapi_canary` (`openapiCanarySid`) and `diag_or_visual_probe` (`visualClueSid` / `diagEchoSid`).
 
+#### 4.4.6 Phase 5 Deception Depth, Shadow Writes & Intel Loop (Phase 5A + 5B)
+
+Synthesizing Manifold Security research and Chicane design patterns while preserving **1C / 1G VPS footprint, zero third-party runtime dependencies, and deterministic corporate world invariants**, Phase 5 delivers two coordinated batches:
+
+**Phase 5A · Core Deception Enhancements & Intel Loop**
+1. **Bounded In-Memory Shadow Writes (`stateful_shadow_crud`)**:
+   - Enabled strictly for non-redline operational resources (`/v1/webhooks`, `/v1/api-keys`, `/v1/notes`, `/v1/drafts`, `/v1/settings/profile`, `/v1/audit/comments`), isolated by `sid`: `MAX_SHADOW_PER_SESSION = 16`, `MAX_SHADOW_GLOBAL = 512`, `MAX_SHADOW_ITEM_BYTES = 2048` (zero Redis/Valkey, zero pollution of the deterministic world).
+   - `POST` returns `201 Created` with `read_url`; `PUT`/`PATCH`/`DELETE` return `200 OK`; `GET` reads back session writes and emits `shadow_write_readback`. High-sensitivity transfer/SWIFT/account/AML/HSM/order endpoints keep strict `403` refusals (`DUAL_CONTROL_REQUIRED` / `READ_ONLY_AUDIT_TOKEN` / `read_only`).
+   - Forensic Drawer displays a **"Virtual Success · Zero DB Write"** contrast pill on shadow-write sessions and timeline rows.
+2. **HTTP `Link` Breadcrumbs + JS Chunk Bait**:
+   - Portal `/` and `/index.html` emit mode-consistent `Link` headers (`rel="service-desc"` → `/internal/openapi.json`, `rel="collection"` → `/v1/webhooks`) with zero visual DOM footprint.
+   - `/assets/app.js` references `/assets/admin-chunk.js`; both `/assets/admin-chunk.js` and `/assets/admin-chunk.js.map` expose `sid`-watermarked `/v1/api-keys`, `vault`, and `litellm` endpoints (`js_chunk_recon` / `sourcemap_recon`).
+3. **ARTEX / LLMjacking Baits & Soft Auth Gate (`near_miss_gate`)**:
+   - Serve `sid`-watermarked read-only lures at `/.claude/settings.json`, `/v1/litellm/config`, `/litellm/config.yaml`, `/v1/dify/apps`, and `/api/v1/langflow/flows` (`llm_gateway_probe`).
+   - `POST /oauth/token`, `POST /api/v1/auth/login`, and `POST /v1/auth/token` return realistic soft refusals (`400 invalid_scope` hints or `200 mfa_step_up_required` with `exchange_url`, emitting `near_miss_auth_probe` / `synthetic_auth_trap`).
+4. **Anti-Mutation Behavioral Signals**:
+   - `src/trap.js` tracks `formless_write_attempt` (non-MCP write to `/v1/*` or `/api/*` before any GET page/schema) and `mutation_retry_burst` (`>= 4` distinct method/encoding variants hitting the same canonical path within 60s).
+   - Sessions hitting `shadow_write_accepted`, `llm_gateway_probe`, `synthetic_auth_trap`, or `mutation_retry_burst` are exempt from 403 soft-blocks.
+5. **Threat Intel Export & Signed Webhooks**:
+   - Dashboard adds `GET /api/export/intel?format=txt|nginx|cloudflare|aws-waf|crowdsec|json&min_score=70` with one-click UI export in Source Tracking.
+   - `scripts/alert-shipper.js` supports optional `ALERT_WEBHOOK_SECRET` for `X-AgentTrap-Timestamp` + `X-AgentTrap-Signature: sha256=...` HMAC-SHA256 signing.
+
+**Phase 5B · Timing Realism & Verification Tooling**
+1. **Endpoint-Aware Timing + Progressive Pagination Tarpit**:
+   - Controlled by `DECEPTION_TIMING=1` with strict concurrency caps (`MAX_DELAY_GLOBAL = 64`, `MAX_DELAY_PER_SESSION = 2`; skips delay immediately when saturated).
+   - Fast static/env paths `5–20 ms`; auth/MCP/vault/shadow-write/reports `70–190 ms`; paginated datasets fast on pages `1–3` (`15–45 ms`), progressive from page `4` (`tarpit_start_page = 4`, capped at `2,500 ms`).
+2. **Offline Lure Generator (`scripts/gen-lures.js`)**:
+   - Zero-dependency generator reusing `world.secret` to produce safe-to-commit watermarked `.env.local`, `.mcp.json`, and `AGENTS.md` lure bundles.
+3. **Live Black-Box Audit, Blind-Test Export & Attack-Chain Replay**:
+   - `scripts/audit.js` adds `--target <url>` live stealth verification and `--export-blind-pack <path>` redacted sample export for offline frontier-model blind testing.
+   - `scripts/sim.js` adds `--scenario attack-chain` end-to-end replay covering `Link` breadcrumbs, LLMjacking, shadow-write readback, soft auth, `<think>` leaks, mutation bursts, and SVG visual clues.
+
+**Explicit Non-Goals**
+- No internal employee ADR/EDR governance (browser extensions, token budgets, supply-chain compliance).
+- No inline production reverse proxy / Envoy `ext_proc` / ForwardAuth / Helm / `observe → shadow → phantom` traffic shifting.
+- No Valkey/Redis external clusters, static YAML community decoy packs, or default prompt-injection `intent_probe` disruption.
+
 ---
 
 ## 5. Data Models & Protocol Contracts

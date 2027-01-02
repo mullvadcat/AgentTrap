@@ -174,6 +174,8 @@ export function loadConfig(env = process.env) {
     maxRedisConns: readInt(env, 'MAX_REDIS_CONNS', 32, 1, 2_000),
     alertLang: readEnum(env, 'ALERT_LANG', defaultAlertLang, ALERT_LANGS),
     alertWebhookUrl: readAlertWebhookUrl(env),
+    alertWebhookSecret: env.ALERT_WEBHOOK_SECRET === undefined ? '' : String(env.ALERT_WEBHOOK_SECRET).trim(),
+    deceptionTiming: readBool(env, 'DECEPTION_TIMING', true),
     limits: {
       // Single-record size and async backpressure limits
       maxBodyBytes: 65_536,

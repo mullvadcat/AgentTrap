@@ -200,7 +200,18 @@
           <div class="panel-title-group">
             <h2 data-i18n="sourcesViewHeading">Source Tracking</h2>
           </div>
-          <span id="sourcesCountMeta" class="table-count-meta"></span>
+          <div class="intel-export-group">
+            <span id="sourcesCountMeta" class="table-count-meta"></span>
+            <select id="intelFormatSelect" class="ctrl-select" aria-label="Intel export format">
+              <option value="txt">TXT</option>
+              <option value="nginx">Nginx deny</option>
+              <option value="cloudflare">Cloudflare CSV</option>
+              <option value="aws-waf">AWS WAF</option>
+              <option value="crowdsec">CrowdSec</option>
+              <option value="json">JSON</option>
+            </select>
+            <button type="button" id="exportIntelBtn" class="ctrl-btn ctrl-accent" data-i18n="exportIntelBtn">Export Intel</button>
+          </div>
         </div>
 
         <div id="subViewIps">

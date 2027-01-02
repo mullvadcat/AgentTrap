@@ -153,6 +153,9 @@ const TEXT = {
     firstSeenLbl: 'First',
     lastSeenLbl: 'Last',
     spanLbl: 'Span',
+    exportIntelBtn: 'Export Intel',
+    virtualWinBadge: 'Virtual Success · Zero DB Write',
+    virtualWinShort: 'Virtual',
     searchIpPlaceholder: 'Filter IP, location, or path...',
     searchSidPlaceholder: 'Filter session, IP, or location...',
     riskAll: 'All Risks',
@@ -306,6 +309,9 @@ const TEXT = {
     firstSeenLbl: '首次',
     lastSeenLbl: '最近',
     spanLbl: '跨度',
+    exportIntelBtn: '导出情报',
+    virtualWinBadge: '虚拟成功 · 零落库',
+    virtualWinShort: '虚拟成功',
     searchIpPlaceholder: '搜索 IP、归属地或路径...',
     searchSidPlaceholder: '搜索会话 ID、IP 或归属地...',
     riskAll: '全部风险',
@@ -778,6 +784,13 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null, 
   if (cogPill) badges.appendChild(cogPill);
   const hintPill = makeModelHintPill(item);
   if (hintPill) badges.appendChild(hintPill);
+  const itemSignals = Array.isArray(item?.signals) ? item.signals : [];
+  if (itemSignals.includes('shadow_write_accepted') || itemSignals.includes('shadow_write_readback')) {
+    const vw = document.createElement('span');
+    vw.className = 'virtual-win-pill';
+    vw.textContent = dict.virtualWinBadge;
+    badges.appendChild(vw);
+  }
   badges.appendChild(makeRiskBadge(item?.max_risk ?? 0, (item?.blocked_hits || 0) > 0 && (item?.max_risk || 0) >= 70));
   const topoTargetIp = item?.ip || (Array.isArray(item?.ips) && item.ips[0]) || '';
   if (topoTargetIp) {
@@ -1038,7 +1051,12 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null, 
       pWrap.appendChild(p);
       const rSlot = document.createElement('span');
       rSlot.className = 'ev-risk-slot';
-      if ((ev.risk || 0) >= 40) {
+      if (ev.shadow_write) {
+        const vwTag = document.createElement('span');
+        vwTag.className = 'virtual-win-pill is-mini';
+        vwTag.textContent = dict.virtualWinShort;
+        rSlot.appendChild(vwTag);
+      } else if ((ev.risk || 0) >= 40) {
         rSlot.appendChild(makeRiskBadge(ev.risk, code === 403));
       }
       const tm = document.createElement('span');
@@ -1986,6 +2004,30 @@ for (const th of document.querySelectorAll('th.sortable')) {
 // Filters
 document.getElementById('sourceSearch')?.addEventListener('input', renderSourcesTable);
 document.getElementById('sourceRiskFilter')?.addEventListener('change', renderSourcesTable);
+
+document.getElementById('exportIntelBtn')?.addEventListener('click', async () => {
+  const format = document.getElementById('intelFormatSelect')?.value || 'txt';
+  const riskSel = Number(document.getElementById('sourceRiskFilter')?.value || 0);
+  const minScore = riskSel >= 40 ? riskSel : 70;
+  const res = await fetch(`/api/export/intel?format=${encodeURIComponent(format)}&min_score=${minScore}`);
+  if (res.status === 401) {
+    window.location.href = '/login';
+    return;
+  }
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const fnMatch = disp.match(/filename="([^"]+)"/);
+  const filename = fnMatch ? fnMatch[1] : `agenttrap-intel-${format}.txt`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 
 // Auto-refresh
 function configureAutoRefresh() {

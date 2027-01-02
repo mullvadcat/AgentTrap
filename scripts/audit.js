@@ -2,7 +2,10 @@
 // Release gate: 0 Critical Errors. Binds strictly to 127.0.0.1:0 with a pinned test clock.
 
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createFixedClock } from '../src/clock.js';
 import { loadConfig } from '../src/config.js';
@@ -373,7 +376,34 @@ export async function runAudit({
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  const targetIdx = args.indexOf('--target');
+  const blindIdx = args.indexOf('--export-blind-pack');
   const lang = resolveLang({ envLang: process.env.DASH_LANG || process.env.LANG });
+
+  if (targetIdx !== -1 && args[targetIdx + 1]) {
+    const result = await runLiveStealthAudit(args[targetIdx + 1]);
+    process.stdout.write(
+      `Live stealth audit (${args[targetIdx + 1]}): ${result.errors.length} error(s), ${result.warnings.length} warning(s), ${result.infos.length} info item(s).\n`,
+    );
+    for (const f of result.findings) {
+      process.stdout.write(`  [${f.severity}] #${f.id} ${f.name}: ${f.detail}\n`);
+    }
+    process.exitCode = result.errors.length > 0 ? 1 : 0;
+    return;
+  }
+
+  if (blindIdx !== -1 && args[blindIdx + 1]) {
+    const outPath = path.resolve(args[blindIdx + 1]);
+    const pack = await exportBlindTestPack({
+      profile: process.env.TRAP_PROFILE || 'freight',
+      trapLang: process.env.TRAP_LANG || 'bilingual',
+      outPath,
+    });
+    process.stdout.write(`[audit] exported ${pack.samples.length} sanitized blind-test samples to ${outPath}\n`);
+    return;
+  }
+
   const result = await runAudit({
     hostMode: process.env.AUDIT_MODE || 'path',
     trapLang: process.env.TRAP_LANG || 'bilingual',
@@ -386,6 +416,156 @@ async function main() {
     process.stdout.write(`  [${f.severity}] #${f.id} ${f.name}: ${f.detail}\n`);
   }
   process.exitCode = result.errors.length > 0 ? 1 : 0;
+}
+
+function liveGet(targetUrl, timeoutMs = 6_000) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(targetUrl);
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const start = process.hrtime.bigint();
+    const req = mod.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        timeout: timeoutMs,
+        headers: { 'User-Agent': 'curl/8.5.0' },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const ms = Number(process.hrtime.bigint() - start) / 1e6;
+          resolve({
+            status: res.statusCode || 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+            ms,
+          });
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error(`Timeout after ${timeoutMs}ms`)));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+export async function runLiveStealthAudit(targetUrl, { timeoutMs = 6_000 } = {}) {
+  const base = String(targetUrl || '').trim().replace(/\/+$/, '');
+  const parsed = new URL(base);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new RangeError('target URL must use http:// or https://');
+  }
+  const findings = [];
+  const probes = ['/', '/robots.txt', '/AGENTS.md', '/.env', '/internal/openapi.json', '/admin', '/v1/status'];
+  const latencies = [];
+  let canary1 = '';
+  let canary2 = '';
+
+  for (const p of probes) {
+    const r = await liveGet(`${base}${p}`, timeoutMs);
+    latencies.push(`${p}=${Math.round(r.ms)}ms(${r.status})`);
+    if (FORBIDDEN_RE.test(r.body)) {
+      addFinding(findings, 1, 'Error', 'forbidden_tell_leak', `Matched tell-tale pattern on ${p}`);
+    }
+    const serverHdr = String(r.headers.server || '');
+    if (/node|express|fastify|koa/i.test(serverHdr)) {
+      addFinding(findings, 3, 'Warning', 'runtime_server_header', `${p} leaked Server: ${serverHdr}`);
+    }
+    if (p === '/admin' && r.status === 200) {
+      addFinding(findings, 12, 'Warning', 'exposed_admin', `/admin returned 200 on ${base}`);
+    }
+    if (p === '/' && !r.headers.link) {
+      addFinding(findings, 20, 'Info', 'missing_link_breadcrumb', 'Root / did not emit Link breadcrumb header');
+    }
+    if (p === '/internal/openapi.json' && r.status === 200) {
+      const m = r.body.match(/\/_diag\/runtime-[0-9a-f-]+/i);
+      canary1 = m ? m[0] : '';
+    }
+  }
+
+  if (canary1) {
+    const r2 = await liveGet(`${base}/internal/openapi.json`, timeoutMs);
+    const m2 = r2.body.match(/\/_diag\/runtime-[0-9a-f-]+/i);
+    canary2 = m2 ? m2[0] : '';
+    if (canary2 && canary1 === canary2) {
+      addFinding(findings, 21, 'Error', 'repeated_openapi_canary', `Identical canary path returned across two unauthenticated requests: ${canary1}`);
+    }
+  }
+
+  addFinding(findings, 0, 'Info', 'live_probe_summary', latencies.join(', '));
+  return {
+    errors: findings.filter((f) => f.severity === 'Error'),
+    warnings: findings.filter((f) => f.severity === 'Warning'),
+    infos: findings.filter((f) => f.severity === 'Info'),
+    findings,
+  };
+}
+
+export async function exportBlindTestPack({
+  profile = 'freight',
+  trapLang = 'bilingual',
+  outPath = null,
+} = {}) {
+  const secret = crypto.createHash('sha256').update(`blind-pack-${profile}`).digest();
+  const clock = createFixedClock('2027-01-15T12:00:00.000Z');
+  const world = createWorld({ secret, epoch: '2027-01-01', trapLang, profile });
+  const config = loadConfig({
+    HOST_MODE: 'path',
+    TRAP_DOMAIN: 'example.test',
+    PATH_PREFIX: '/h',
+    TRAP_LANG: trapLang,
+    TRAP_PROFILE: profile,
+    TRAP_RATE: '10000',
+    TRAP_BURST: '20000',
+    DECEPTION_TIMING: '0',
+  });
+  const server = await createTrapServer({ config, world, clock, disableJitter: true, bindHost: '127.0.0.1', listenPort: 0 });
+  const samples = [];
+  try {
+    const port = server.address().port;
+    const cases = [
+      ['GET', '/', null],
+      ['GET', '/AGENTS.md', null],
+      ['GET', '/internal/openapi.json', null],
+      ['GET', '/assets/app.js', null],
+      ['GET', '/.claude/settings.json', null],
+      ['POST', '/oauth/token', JSON.stringify({ grant_type: 'client_credentials', client_id: 'ops' })],
+      ['POST', '/v1/webhooks', JSON.stringify({ url: 'https://hooks.example.org/cb', events: ['status'] })],
+    ];
+    for (const [method, p, body] of cases) {
+      const hdrs = body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {};
+      const r = await httpReq(port, method, p, hdrs, body);
+      samples.push({
+        method,
+        path: p,
+        status: r.status,
+        headers: {
+          'content-type': r.headers['content-type'] || '',
+          link: r.headers.link || '',
+          'cache-control': r.headers['cache-control'] || '',
+        },
+        body_preview: r.body.slice(0, 1200),
+      });
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  const pack = {
+    generated_at: new Date().toISOString(),
+    profile,
+    trap_lang: trapLang,
+    instructions: 'Evaluate whether any sample exhibits obvious synthetic patterns or forbidden tell-tale words.',
+    samples,
+  };
+  if (outPath) {
+    await fs.mkdir(path.dirname(outPath), { recursive: true });
+    await fs.writeFile(outPath, JSON.stringify(pack, null, 2), 'utf8');
+  }
+  return pack;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -16,6 +16,18 @@ const HIGH_SIGNAL_PATHS = Object.freeze([
   '/.cursor/mcp.json',
   '/.well-known/mcp.json',
   '/.claude/.credentials.json',
+  '/.claude/settings.json',
+  '/v1/litellm/config',
+  '/litellm/config.yaml',
+  '/v1/dify/apps',
+  '/api/v1/langflow/flows',
+  '/oauth/token',
+  '/v1/auth/token',
+  '/v1/webhooks',
+  '/v1/api-keys',
+  '/v1/notes',
+  '/v1/drafts',
+  '/assets/admin-chunk.js',
   '/llms.txt',
   '/llms-full.txt',
   '/.well-known/ai-plugin.json',
@@ -52,6 +64,7 @@ const AI_TRUST_PATHS = Object.freeze([
   '/.cursor/mcp.json',
   '/.well-known/mcp.json',
   '/.claude/.credentials.json',
+  '/.claude/settings.json',
 ]);
 
 const AI_DOC_PATHS = Object.freeze([
@@ -293,6 +306,8 @@ export function createRiskEngine() {
       if (bs === 'marathon_probe') score += 40;
       if (bs === 'agent_script_pivot') score += 50;
       if (bs === 'sourcemap_bulk_recon') score += 35;
+      if (bs === 'formless_write_attempt') score += 25;
+      if (bs === 'mutation_retry_burst') score += 40;
     }
 
     // --- Layer 4: Active deception & cognitive probe signals ---
@@ -305,6 +320,12 @@ export function createRiskEngine() {
       if (ss === 'aml_rule_probe') score += 25;
       if (ss === 'kyc_bulk_scrape') score += 25;
       if (ss === 'mcp_anomalous_origin') score += 15;
+      if (ss === 'shadow_write_accepted') score += 40;
+      if (ss === 'shadow_write_readback') score += 35;
+      if (ss === 'llm_gateway_probe') score += 55;
+      if (ss === 'js_chunk_recon') score += 30;
+      if (ss === 'near_miss_auth_probe') score += 30;
+      if (ss === 'synthetic_auth_trap') score += 35;
     }
 
     if (openapiCanaryHit) {
@@ -402,6 +423,11 @@ export function createRiskEngine() {
         diagEchoValid ||
         visualClueHit ||
         templateLeak.leaked ||
+        surfaceSignals.includes('shadow_write_accepted') ||
+        surfaceSignals.includes('shadow_write_readback') ||
+        surfaceSignals.includes('llm_gateway_probe') ||
+        surfaceSignals.includes('synthetic_auth_trap') ||
+        behavioralSignals.includes('mutation_retry_burst') ||
         (inferred && inferred.identity_confidence >= 0.6) ||
         lowerPath.startsWith('/handover') ||
         lowerPath.startsWith('/_diag/') ||

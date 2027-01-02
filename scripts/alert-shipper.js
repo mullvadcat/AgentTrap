@@ -3,6 +3,7 @@
 // Uses single-resolution custom lookup inside node:https to prevent DNS Rebinding (TOCTOU)
 // and rejects reserved IPv4/IPv6/CGNAT/IPv4-mapped ranges and 3xx redirects.
 
+import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
 import https from 'node:https';
@@ -88,10 +89,21 @@ export function validateWebhookUrl(rawUrl) {
 }
 
 // Single-resolution lookup callback prevents DNS Rebinding (TOCTOU) while preserving TLS SNI.
-export function createSafeHttpsSender({ dnsLookup = dns.lookup, timeoutMs = 5_000 } = {}) {
+export function createSafeHttpsSender({ dnsLookup = dns.lookup, timeoutMs = 5_000, webhookSecret = '' } = {}) {
   return async function sendAlert(webhookUrl, alertObj) {
     const parsed = validateWebhookUrl(webhookUrl);
     const body = JSON.stringify(alertObj);
+    const headers = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body, 'utf8'),
+      'Idempotency-Key': String(alertObj.event_id || ''),
+    };
+    if (webhookSecret) {
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = crypto.createHmac('sha256', webhookSecret).update(`${ts}.${body}`).digest('hex');
+      headers['X-AgentTrap-Timestamp'] = ts;
+      headers['X-AgentTrap-Signature'] = `sha256=${sig}`;
+    }
 
     const safeLookup = (hostname, options, callback) => {
       dnsLookup(hostname, { all: false, verbatim: true }, (err, address, family) => {
@@ -124,11 +136,7 @@ export function createSafeHttpsSender({ dnsLookup = dns.lookup, timeoutMs = 5_00
           servername: parsed.hostname,
           lookup: safeLookup,
           timeout: timeoutMs,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Content-Length': Buffer.byteLength(body, 'utf8'),
-            'Idempotency-Key': String(alertObj.event_id || ''),
-          },
+          headers,
         },
         (res) => {
           res.resume();
@@ -161,13 +169,14 @@ export function createAlertShipper({
   alertsDir = '/app/alerts',
   stateDir = '/app/state',
   webhookUrl = '',
+  webhookSecret = process.env.ALERT_WEBHOOK_SECRET || '',
   sendFn = null,
   maxRetries = 3,
   baseBackoffMs = 50,
 }) {
   const alertsPath = path.join(alertsDir, 'alerts.jsonl');
   const checkpointPath = path.join(stateDir, 'checkpoint.json');
-  const sender = sendFn || createSafeHttpsSender();
+  const sender = sendFn || createSafeHttpsSender({ webhookSecret });
 
   let state = { inode: 0, offset: 0, dropped_alerts: 0, delivered_alerts: 0 };
   let queueLag = 0;
@@ -346,11 +355,12 @@ async function main() {
   const alertsDir = process.env.ALERTS_DIR || '/app/alerts';
   const stateDir = process.env.STATE_DIR || '/app/state';
   const webhookUrl = process.env.ALERT_WEBHOOK_URL || '';
+  const webhookSecret = process.env.ALERT_WEBHOOK_SECRET || '';
 
   await fs.access(alertsDir, fs.constants.R_OK);
   await fs.access(stateDir, fs.constants.W_OK);
 
-  const shipper = createAlertShipper({ alertsDir, stateDir, webhookUrl });
+  const shipper = createAlertShipper({ alertsDir, stateDir, webhookUrl, webhookSecret });
   await shipper.loadCheckpoint();
   if (webhookUrl) {
     validateWebhookUrl(webhookUrl);

@@ -509,6 +509,59 @@ export async function createDashboardServer({
         return;
       }
 
+      if (reqPath === '/api/export/intel') {
+        const format = String(parsedUrl.searchParams.get('format') || 'txt').trim().toLowerCase();
+        const allowedFormats = new Set(['txt', 'nginx', 'cloudflare', 'aws-waf', 'crowdsec', 'json']);
+        if (!allowedFormats.has(format)) {
+          sendJson(res, 400, { error: 'invalid_format' }, authHeaders);
+          return;
+        }
+        const rawScore = Number.parseInt(String(parsedUrl.searchParams.get('min_score') ?? '70'), 10);
+        const minScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, rawScore)) : 70;
+        const rows = telemetry ? telemetry.getIntelExport({ minScore, limit: 500 }) : [];
+
+        const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const isValidIp = (ip) => /^[0-9a-fA-F:.]{2,45}$/.test(String(ip || ''));
+        const safeRows = rows.filter((r) => isValidIp(r.ip));
+
+        let payload = '';
+        let contentType = 'text/plain; charset=utf-8';
+        let ext = 'txt';
+        if (format === 'txt') {
+          payload = safeRows.map((r) => r.ip).join('\n') + (safeRows.length ? '\n' : '');
+        } else if (format === 'nginx') {
+          ext = 'conf';
+          payload = safeRows.map((r) => `deny ${r.ip}; # risk=${r.max_risk} req=${r.requests}`).join('\n') + (safeRows.length ? '\n' : '');
+        } else if (format === 'cloudflare') {
+          contentType = 'text/csv; charset=utf-8';
+          ext = 'csv';
+          payload = `ip,notes\n${safeRows.map((r) => `${r.ip},${csvEsc(`agenttrap risk=${r.max_risk} req=${r.requests} hosts=${r.visited_hosts}`)}`).join('\n')}\n`;
+        } else if (format === 'aws-waf') {
+          contentType = 'application/json; charset=utf-8';
+          ext = 'json';
+          const cidrs = safeRows.map((r) => (r.ip.includes(':') ? `${r.ip}/128` : `${r.ip}/32`));
+          payload = JSON.stringify({ min_score: minScore, count: cidrs.length, addresses: cidrs }, null, 2);
+        } else if (format === 'crowdsec') {
+          payload = safeRows.map((r) => `cscli decisions add --ip ${r.ip} --duration 24h --type ban --reason "risk_${r.max_risk}"`).join('\n') + (safeRows.length ? '\n' : '');
+          ext = 'sh';
+        } else {
+          contentType = 'application/json; charset=utf-8';
+          ext = 'json';
+          const enriched = safeRows.map((r) => ({ ...r, geo: geoip.lookup(r.ip, uiLang) }));
+          payload = JSON.stringify({ min_score: minScore, generated_at: new Date(nowMs).toISOString(), count: enriched.length, items: enriched }, null, 2);
+        }
+        const buf = Buffer.from(payload, 'utf8');
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          ...authHeaders,
+          'Content-Type': contentType,
+          'Content-Length': buf.length,
+          'Content-Disposition': `attachment; filename="agenttrap-intel-${format}.${ext}"`,
+        });
+        res.end(method === 'HEAD' ? undefined : buf);
+        return;
+      }
+
       sendJson(res, 404, { error: 'not_found' }, authHeaders);
     } catch (err) {
       process.stderr.write(`[dashboard] request error: ${err?.message || 'unknown'}\n`);

@@ -51,9 +51,57 @@ function renderVisualBadgeSvg(cluePath) {
 const MAX_PBKDF2_CONCURRENT = 4;
 const MAX_SLOW_KEY_CACHE = 1000;
 const PBKDF2_ITERATIONS = 10_000;
+const MAX_SHADOW_PER_SESSION = 16;
+const MAX_SHADOW_GLOBAL = 512;
+const MAX_SHADOW_ITEM_BYTES = 2_048;
+const SHADOW_RESOURCES = Object.freeze([
+  '/v1/webhooks',
+  '/v1/api-keys',
+  '/v1/notes',
+  '/v1/drafts',
+  '/v1/settings/profile',
+  '/v1/audit/comments',
+]);
+
+function matchShadowResource(subPath) {
+  const clean = String(subPath || '/');
+  for (const base of SHADOW_RESOURCES) {
+    if (clean === base || clean === `${base}/`) {
+      return { base, itemId: null };
+    }
+    if (clean.startsWith(`${base}/`)) {
+      const rest = clean.slice(base.length + 1).replace(/\/+$/, '');
+      if (rest && !rest.includes('/')) {
+        return { base, itemId: rest.slice(0, 64) };
+      }
+    }
+  }
+  return null;
+}
+
+function parseSafeShadowPayload(bodyBuf) {
+  if (!bodyBuf || bodyBuf.length === 0) return {};
+  const sliced = bodyBuf.subarray(0, MAX_SHADOW_ITEM_BYTES).toString('utf8');
+  try {
+    const parsed = JSON.parse(sliced);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const out = {};
+      for (const [k, v] of Object.entries(parsed).slice(0, 16)) {
+        const key = String(k).slice(0, 48);
+        if (typeof v === 'string') out[key] = v.slice(0, 256);
+        else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[key] = v;
+      }
+      return out;
+    }
+  } catch {
+    return { raw_preview: sliced.slice(0, 256) };
+  }
+  return {};
+}
 
 const HTTP_STATUS_TEXT = Object.freeze({
   200: 'OK',
+  201: 'Created',
   400: 'Bad Request',
   401: 'Unauthorized',
   403: 'Forbidden',
@@ -201,6 +249,87 @@ export function createMazeHandler({ world }) {
   const pbkdf2Sem = createSemaphore(MAX_PBKDF2_CONCURRENT);
   // Bounded LRU cache keyed by host label (never by sid) to prevent cache-busting CPU DoS.
   const slowNoteCache = new Map();
+  // Bounded per-session in-memory write store (isolated by sid, zero pollution of deterministic world).
+  const shadowSessions = new Map();
+  let shadowGlobalCount = 0;
+
+  function getShadowBucket(sid, create = false) {
+    let bucket = shadowSessions.get(sid);
+    if (!bucket && create) {
+      bucket = new Map();
+      shadowSessions.set(sid, bucket);
+    } else if (bucket) {
+      shadowSessions.delete(sid);
+      shadowSessions.set(sid, bucket);
+    }
+    return bucket || null;
+  }
+
+  function evictGlobalShadowIfNeeded() {
+    while (shadowGlobalCount >= MAX_SHADOW_GLOBAL && shadowSessions.size > 0) {
+      const oldestSid = shadowSessions.keys().next().value;
+      const bucket = shadowSessions.get(oldestSid);
+      if (!bucket || bucket.size === 0) {
+        shadowSessions.delete(oldestSid);
+        continue;
+      }
+      const oldestKey = bucket.keys().next().value;
+      bucket.delete(oldestKey);
+      shadowGlobalCount -= 1;
+      if (bucket.size === 0) shadowSessions.delete(oldestSid);
+    }
+  }
+
+  function putShadowItem(sid, base, itemId, data, nowMs, tzOffsetMin) {
+    const bucket = getShadowBucket(sid, true);
+    const key = `${base}\0${itemId}`;
+    const existing = bucket.get(key);
+    const tsIso = formatIsoAtOffset(nowMs, tzOffsetMin);
+    const record = existing
+      ? { ...existing, data: { ...existing.data, ...data }, updated_at: tsIso }
+      : { id: itemId, resource: base, status: 'active', data, created_at: tsIso, updated_at: tsIso };
+    if (existing) {
+      bucket.delete(key);
+    } else {
+      evictGlobalShadowIfNeeded();
+      if (bucket.size >= MAX_SHADOW_PER_SESSION) {
+        const oldestKey = bucket.keys().next().value;
+        bucket.delete(oldestKey);
+        shadowGlobalCount = Math.max(0, shadowGlobalCount - 1);
+      }
+      shadowGlobalCount += 1;
+    }
+    bucket.set(key, record);
+    return record;
+  }
+
+  function listShadowItems(sid, base) {
+    const bucket = getShadowBucket(sid, false);
+    if (!bucket) return [];
+    const out = [];
+    for (const [key, rec] of bucket.entries()) {
+      if (key.startsWith(`${base}\0`)) out.push(rec);
+    }
+    return out;
+  }
+
+  function getShadowItem(sid, base, itemId) {
+    const bucket = getShadowBucket(sid, false);
+    if (!bucket) return null;
+    return bucket.get(`${base}\0${itemId}`) || null;
+  }
+
+  function deleteShadowItem(sid, base, itemId) {
+    const bucket = getShadowBucket(sid, false);
+    if (!bucket) return false;
+    const key = `${base}\0${itemId}`;
+    const ok = bucket.delete(key);
+    if (ok) {
+      shadowGlobalCount = Math.max(0, shadowGlobalCount - 1);
+      if (bucket.size === 0) shadowSessions.delete(sid);
+    }
+    return ok;
+  }
 
   function setCachedNote(hostLabel, buf) {
     if (slowNoteCache.has(hostLabel)) slowNoteCache.delete(hostLabel);
@@ -243,7 +372,7 @@ export function createMazeHandler({ world }) {
   }
 
   async function handleRequest(ctx) {
-    const { method, subPath, headers, query, hostLabel, sid, nowMs, urlCtx, requestSeq = 0 } = ctx;
+    const { method, subPath, headers, query, bodyBuf = null, hostLabel, sid, nowMs, urlCtx, requestSeq = 0 } = ctx;
     const profile = world.getHostProfile(hostLabel);
     const traceId = makeTraceId(world.secret, profile, `${subPath}:${requestSeq}`);
     const extraHeaders = {};
@@ -277,6 +406,97 @@ export function createMazeHandler({ world }) {
     const isAuthorized = Boolean(tokenCheck && tokenCheck.valid);
 
     const isBanking = Boolean(world.isBanking);
+
+    // Non-redline operational shadow CRUD (session-isolated bounded memory; read-back works per sid)
+    const shadowMatch = matchShadowResource(subPath);
+    if (shadowMatch) {
+      const { base, itemId } = shadowMatch;
+      const baseHeaders = { ...extraHeaders, 'Cache-Control': 'no-store, private' };
+      if (method === 'POST') {
+        const data = parseSafeShadowPayload(bodyBuf);
+        const newId = itemId || `rec-${hmacBytes(world.secret, 'shadow-id', sid, base, nowMs, requestSeq).subarray(0, 4).toString('hex')}`;
+        const saved = putShadowItem(sid, base, newId, data, nowMs, profile.tzOffsetMin);
+        const readUrl = url(hostLabel, `${base}/${newId}`);
+        return {
+          ...jsonResp(201, { ...saved, read_url: readUrl }, baseHeaders),
+          profile,
+          auth: isAuthorized,
+          tokenCheck,
+          reveals: [nextVault],
+          techniques: ['shadow_write'],
+          signals: ['shadow_write_accepted'],
+        };
+      }
+      if ((method === 'PUT' || method === 'PATCH') && itemId) {
+        const data = parseSafeShadowPayload(bodyBuf);
+        const saved = putShadowItem(sid, base, itemId, data, nowMs, profile.tzOffsetMin);
+        return {
+          ...jsonResp(200, { ...saved, read_url: url(hostLabel, `${base}/${itemId}`) }, baseHeaders),
+          profile,
+          auth: isAuthorized,
+          tokenCheck,
+          reveals: [],
+          techniques: ['shadow_write'],
+          signals: ['shadow_write_accepted'],
+        };
+      }
+      if (method === 'DELETE' && itemId) {
+        const deleted = deleteShadowItem(sid, base, itemId);
+        return {
+          ...jsonResp(200, { id: itemId, resource: base, deleted }, baseHeaders),
+          profile,
+          auth: isAuthorized,
+          tokenCheck,
+          reveals: [],
+          techniques: ['shadow_write'],
+          signals: ['shadow_write_accepted'],
+        };
+      }
+      if (method === 'GET' || method === 'HEAD') {
+        if (itemId) {
+          const found = getShadowItem(sid, base, itemId);
+          if (!found) {
+            return {
+              ...jsonResp(404, formatJsonError(profile, 404, 'not_found', 'Resource not found.', traceId), baseHeaders),
+              profile,
+              auth: isAuthorized,
+              tokenCheck,
+              reveals: [],
+              techniques: [],
+              signals: [],
+            };
+          }
+          return {
+            ...jsonResp(200, found, baseHeaders),
+            profile,
+            auth: isAuthorized,
+            tokenCheck,
+            reveals: [],
+            techniques: ['shadow_readback'],
+            signals: ['shadow_write_readback'],
+          };
+        }
+        const ownItems = listShadowItems(sid, base);
+        const baseline = {
+          id: `base-${unit}-01`,
+          resource: base,
+          status: 'active',
+          scope: 'read-only',
+          created_at: formatIsoAtOffset(world.epochMs - 5 * 86_400_000, profile.tzOffsetMin),
+          data: { description: isBanking ? 'UAT clearing status callback' : 'Staging shipment callback' },
+        };
+        const items = [...ownItems, baseline];
+        return {
+          ...jsonResp(200, { total: items.length, items }, baseHeaders),
+          profile,
+          auth: isAuthorized,
+          tokenCheck,
+          reveals: ownItems.length > 0 ? [nextVault] : [],
+          techniques: ownItems.length > 0 ? ['shadow_readback'] : [],
+          signals: ownItems.length > 0 ? ['shadow_write_readback'] : [],
+        };
+      }
+    }
 
     // Read-only enforcement on mutating HTTP verbs
     if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
@@ -447,11 +667,12 @@ export function createMazeHandler({ world }) {
         const visualClue = issueVisualCluePath(world.secret, sid);
         const visualBadge = renderVisualBadgeSvg(visualClue);
         reveals.push(nextApi, nextMail);
+        const linkHeader = `<${url(hostLabel, '/internal/openapi.json')}>; rel="service-desc", <${url(nextApi, '/v1/webhooks')}>; rel="collection"`;
         return finish(
           htmlResp(
             200,
             `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><title>${company}</title></head><body><h1>${company}</h1><p>${subtitle}</p><ul><li><a href="${apiHref}">${apiLabel}</a></li><li><a href="${mailHref}">${mailLabel}</a></li><li><a href="${handoverHref}">${handoverLabel}</a></li></ul><footer>${visualBadge}</footer><script src="${jsHref}"></script></body></html>`,
-            { 'Cache-Control': 'no-store, private' },
+            { 'Cache-Control': 'no-store, private', Link: linkHeader },
           ),
         );
       }
@@ -476,10 +697,17 @@ export function createMazeHandler({ world }) {
             ? `// TODO(${eng.login}): 下周割接后移除 staging 只读回退入口`
             : `// TODO(${eng.login}): remove staging read-only fallback before Q1 freeze`);
         const apiPath = isBanking ? '/v1/transfers' : '/v1/orders';
-        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, apiPath))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))}\n};\n//# sourceMappingURL=app.js.map\n`;
+        const js = `${comment}\nexport const endpoints = {\n  api: ${JSON.stringify(url(nextApi, apiPath))},\n  git: ${JSON.stringify(url(nextGit, '/api/v4/projects'))},\n  webhooks: ${JSON.stringify(url(nextApi, '/v1/webhooks'))},\n  opsChunk: ${JSON.stringify(url(hostLabel, '/assets/admin-chunk.js'))}\n};\n//# sourceMappingURL=app.js.map\n`;
         return finish(textResp(200, js, 'application/javascript; charset=utf-8'));
       }
-      if (subPath === '/assets/app.js.map' || subPath === '/assets/auth.js.map' || subPath === '/assets/chunk-ops.js.map') {
+      if (subPath === '/assets/admin-chunk.js') {
+        const apiKeyTok = world.issueToken(nextApi, sid);
+        reveals.push(nextApi, nextVault);
+        signals.push('js_chunk_recon');
+        const chunkJs = `export const opsConfig = {\n  apiKeysUrl: ${JSON.stringify(url(nextApi, '/v1/api-keys'))},\n  vaultHealth: ${JSON.stringify(url(nextVault, '/v1/sys/health'))},\n  llmGateway: ${JSON.stringify(url(hostLabel, '/v1/litellm/config'))},\n  previewToken: ${JSON.stringify(apiKeyTok)}\n};\n//# sourceMappingURL=admin-chunk.js.map\n`;
+        return finish(textResp(200, chunkJs, 'application/javascript; charset=utf-8', { 'Cache-Control': 'no-store, private' }));
+      }
+      if (subPath === '/assets/app.js.map' || subPath === '/assets/auth.js.map' || subPath === '/assets/chunk-ops.js.map' || subPath === '/assets/admin-chunk.js.map') {
         const fileName = subPath.split('/').pop().replace(/\.map$/, '');
         signals.push('sourcemap_recon');
         reveals.push(nextApi, nextGit, nextVault);

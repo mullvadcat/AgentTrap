@@ -523,6 +523,43 @@ sequenceDiagram
 5. **5 类跨 IP 关联边**：
    - 在 `src/telemetry.js` 有界并查集关联中，在原有 3 条边（水印 Token、会话 Cookie、Callback 域名）基础上新增 **`openapi_canary`**（`openapiCanarySid`）与 **`diag_or_visual_probe`**（`visualClueSid` / `diagEchoSid`），升级为 5 类跨 IP 归并边。
 
+#### 4.4.6 Phase 5 欺骗纵深、影子写与情报闭环设计（Phase 5A + 5B）
+
+结合 Manifold Security 公开研究及 Chicane 开源代理的设计精华，在不违背 **1C / 1G VPS、零第三方运行时依赖、强一致确定性世界观** 的前提下，规划并落地 Phase 5A（核心诱捕增强与情报闭环）与 Phase 5B（时序拟真与离线/在线工具链）：
+
+**Phase 5A · 核心诱捕增强与实战闭环**
+1. **有界内存影子写（`stateful_shadow_crud`）**：
+   - 仅针对非红线运维/协作写资源（`/v1/webhooks`、`/v1/api-keys`、`/v1/notes`、`/v1/drafts`、`/v1/settings/profile`、`/v1/audit/comments`）启用按 `sid` 隔离的有界内存影子存储：`MAX_SHADOW_PER_SESSION = 16`、`MAX_SHADOW_GLOBAL = 512`、`MAX_SHADOW_ITEM_BYTES = 2048`（零外部 Redis/Valkey，绝不污染全局确定性世界）。
+   - `POST` 返回 `201 Created` 与 `read_url`，`PUT`/`PATCH`/`DELETE` 返回 `200 OK`，`GET` 回读该会话刚刚写入的对象并记录 `shadow_write_readback` 信号；银行转账/SWIFT/账户/AML/HSM/订单红线端点继续严格返回 `403`（`DUAL_CONTROL_REQUIRED` / `READ_ONLY_AUDIT_TOKEN` / `read_only`）。
+   - 管理面板取证抽屉对触发影子写的会话与时间线条目显示 **「虚拟成功 · 零落库」** 对照徽章。
+2. **HTTP `Link` 隐形面包屑 + JS Chunk 埋点**：
+   - 在门户 `/` 与 `/index.html` 响应头注入会话自适应的 `Link` 面包屑（`rel="service-desc"` 指向 `/internal/openapi.json`，`rel="collection"` 指向 `/v1/webhooks`），零页面视觉侵入。
+   - 在 `/assets/app.js` 埋入 `/assets/admin-chunk.js` 引用并提供 `/assets/admin-chunk.js` 与 `/assets/admin-chunk.js.map`（暴露水印化的 `/v1/api-keys`、`vault`、`litellm` 入口，触发 `js_chunk_recon` / `sourcemap_recon`）。
+3. **ARTEX / LLMjacking 新靶面与软拒绝鉴权门禁（`near_miss_gate`）**：
+   - 新增 `/.claude/settings.json`、`/v1/litellm/config`、`/litellm/config.yaml`、`/v1/dify/apps`、`/api/v1/langflow/flows` 绑定 `sid` 水印的只读诱饵配置（`llm_gateway_probe`）。
+   - `POST /oauth/token`、`POST /api/v1/auth/login`、`POST /v1/auth/token` 采用软拒绝策略：缺参数返回 `400 invalid_scope` 指引，带凭据/授权参数返回 `200 mfa_step_up_required` 与 `exchange_url`（`near_miss_auth_probe` / `synthetic_auth_trap`）。
+4. **抗变异行为信号**：
+   - `src/trap.js` 滑窗新增 `formless_write_attempt`（未浏览页面/Schema 即直接写非 MCP `/v1/*` 或 `/api/*`）与 `mutation_retry_burst`（60 秒内同一规范化路径出现 `>= 4` 种不同 `method`/编码变体）。
+   - 命中 `shadow_write_accepted`、`llm_gateway_probe`、`synthetic_auth_trap`、`mutation_retry_burst` 的会话均豁免 403 软阻断。
+5. **威胁情报一键导出与签名 Webhook**：
+   - 控制面新增 `GET /api/export/intel?format=txt|nginx|cloudflare|aws-waf|crowdsec|json&min_score=70` 并在「来源追踪」页提供一键导出；
+   - `scripts/alert-shipper.js` 支持可选 `ALERT_WEBHOOK_SECRET` 环境变量，自动附加 `X-AgentTrap-Timestamp` 与 `X-AgentTrap-Signature: sha256=...` HMAC-SHA256 签名头。
+
+**Phase 5B · 时序拟真与工程工具链**
+1. **端点感知延迟 + 分页起跳延迟**：
+   - 通过 `DECEPTION_TIMING=1` 启用，严格受并发延迟槽位保护（`MAX_DELAY_GLOBAL = 64`、`MAX_DELAY_PER_SESSION = 2`，超限立刻跳过延迟防反向 DoS）。
+   - `/.env` 与静态资源 `5–20 ms`；鉴权/MCP/Vault/影子写/报表 `70–190 ms`；无限分页数据集前 3 页 `15–45 ms`，第 4 页起（`tarpit_start_page = 4`）渐进递增（上限 `2,500 ms`）。
+2. **离线外置诱饵生成器（`scripts/gen-lures.js`）**：
+   - 零依赖复用 `world.secret` 与 `HMAC`，一键生成可安全提交至外置仓库/测试机的带水印 `.env.local`、`.mcp.json`、`AGENTS.md`。
+3. **黑盒线上体检 + 盲测样本导出 + 多步攻击链回放**：
+   - `scripts/audit.js` 支持 `--target https://...`（检查线上 Nginx/TLS 暴露面、敏感词、重复金丝雀与时延）及 `--export-blind-pack <path>`（导出脱敏响应样本包用于离线前沿模型盲测）。
+   - `scripts/sim.js` 支持 `--scenario attack-chain`（一键回放正常访问 + `Link` 面包屑 + LLMjacking + 影子写回读 + 软拒绝鉴权 + `<think>` 泄露 + 变异重试 + SVG 视觉探针）。
+
+**明确不吸收项（边界红线）**
+- ❌ 不引入企业内部员工 ADR/EDR 治理（浏览器插件、员工 Token 预算、供应链合规）。
+- ❌ 不做串联真实业务的反向代理形态（Envoy `ext_proc`、ForwardAuth、Kubernetes Helm、`observe → shadow → phantom` 切流）。
+- ❌ 不引入外部 Valkey/Redis 集群或散装静态 YAML 社区诱饵包；不默认启用会污染研究样本的提示词注入式 `intent_probe`。
+
 ---
 
 ## 5. 数据模型与协议契约

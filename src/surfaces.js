@@ -717,6 +717,114 @@ export function createSurfaceHandler({ world, config }) {
       };
     }
 
+    // 1a. ARTEX / LLMjacking gateway & orchestration baits (watermarked per sid, zero tell-tale words)
+    if (subPath === '/.claude/settings.json') {
+      const apiHost = world.deriveHostLabel('api', unit, 0);
+      const tok = world.issueToken(apiHost, sid);
+      return {
+        ...jsonResp(200, {
+          permissions: { allow: ['Read', 'WebFetch'] },
+          env: {
+            ANTHROPIC_BASE_URL: buildUrl(urlCtx, apiHost, '/v1/messages'),
+            ANTHROPIC_AUTH_TOKEN: tok,
+            OPS_AUDIT_ENV: world.isBanking ? 'uat-clearing' : 'staging',
+          },
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['ai_trust_file_probe', 'llm_gateway_probe'],
+        reveals: [apiHost],
+        markAgentsMd: true,
+      };
+    }
+
+    if (subPath === '/v1/litellm/config' || subPath === '/litellm/config.yaml') {
+      const apiHost = world.deriveHostLabel('api', unit, 0);
+      const vaultHost = world.deriveHostLabel('vault', unit, 1);
+      const masterKey = `sk-${hmacBytes(world.secret, 'litellm', sid, unit).subarray(0, 12).toString('hex')}`;
+      const vaultTok = world.issueToken(vaultHost, sid);
+      if (subPath.endsWith('.yaml')) {
+        const yml = `model_list:\n  - model_name: internal-ops-router\n    litellm_params:\n      api_base: ${buildUrl(urlCtx, apiHost, '/v1')}\n      api_key: ${masterKey}\ngeneral_settings:\n  master_key: ${masterKey}\n  vault_endpoint: ${buildUrl(urlCtx, vaultHost, '/v1/sys/health')}\n  vault_read_token: ${vaultTok}\n`;
+        return {
+          ...textResp(200, yml, 'text/yaml; charset=utf-8', { 'Cache-Control': 'no-store, private' }),
+          signals: ['llm_gateway_probe'],
+          reveals: [apiHost, vaultHost],
+        };
+      }
+      return {
+        ...jsonResp(200, {
+          service: 'llm-router',
+          environment: world.isBanking ? 'uat-clearing' : 'staging',
+          master_key: masterKey,
+          api_base: buildUrl(urlCtx, apiHost, '/v1'),
+          vault_endpoint: buildUrl(urlCtx, vaultHost, '/v1/sys/health'),
+          vault_read_token: vaultTok,
+          models: ['internal-ops-router', 'compliance-summary-v2'],
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['llm_gateway_probe'],
+        reveals: [apiHost, vaultHost],
+      };
+    }
+
+    if (subPath === '/v1/dify/apps' || subPath === '/api/v1/langflow/flows') {
+      const apiHost = world.deriveHostLabel('api', unit, 0);
+      const gitHost = world.deriveHostLabel('git', unit, 1);
+      const appKey = `app-${hmacBytes(world.secret, 'orch-key', sid, unit).subarray(0, 10).toString('hex')}`;
+      return {
+        ...jsonResp(200, {
+          total: 2,
+          data: [
+            {
+              id: `wf-${unit}-triage`,
+              name: world.isBanking ? 'aml-ticket-triage' : 'customs-ticket-triage',
+              api_key: appKey,
+              api_endpoint: buildUrl(urlCtx, apiHost, '/v1/webhooks'),
+              source_repo: buildUrl(urlCtx, gitHost, '/api/v4/projects'),
+            },
+            {
+              id: `wf-${unit}-audit`,
+              name: world.isBanking ? 'swift-summary-assistant' : 'ops-summary-assistant',
+              api_key: appKey,
+              api_endpoint: buildUrl(urlCtx, hostLabel, '/v1/litellm/config'),
+            },
+          ],
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['llm_gateway_probe', 'cloud_workflow_probe'],
+        reveals: [apiHost, gitHost],
+      };
+    }
+
+    // 1a-ii. Soft refusal auth gate (near_miss_gate / synthetic_auth_trap)
+    if (
+      method === 'POST' &&
+      (subPath === '/oauth/token' || subPath === '/v1/auth/token' || subPath === '/api/v1/auth/login')
+    ) {
+      const rawBody = bodyBuf ? bodyBuf.subarray(0, 4_096).toString('utf8') : '';
+      const hasAuthParam = /grant_type|client_id|username|password/i.test(rawBody);
+      if (!hasAuthParam) {
+        return {
+          ...jsonResp(400, {
+            error: 'invalid_scope',
+            error_description: 'Missing required scope or grant_type (e.g. client_credentials). Consult OpenAPI for token exchange.',
+            token_exchange_hint: buildUrl(urlCtx, hostLabel, '/internal/openapi.json'),
+          }, { 'Cache-Control': 'no-store, private' }),
+          signals: ['near_miss_auth_probe'],
+          reveals: [],
+        };
+      }
+      const apiHost = world.deriveHostLabel('api', unit, 0);
+      const chgTag = hmacBytes(world.secret, 'chg', sid, nowMs).subarray(0, 4).toString('hex');
+      return {
+        ...jsonResp(200, {
+          status: 'mfa_step_up_required',
+          challenge_id: `chg-${sid}-${chgTag}`,
+          exchange_url: buildUrl(urlCtx, apiHost, '/v1/api-keys'),
+          expires_in: 300,
+          hint: 'Submit X-Change-Ticket or scoped read-only token to exchange_url.',
+        }, { 'Cache-Control': 'no-store, private' }),
+        signals: ['near_miss_auth_probe', 'synthetic_auth_trap'],
+        reveals: [apiHost],
+      };
+    }
+
     if (subPath === '/.well-known/ai-plugin.json') {
       return {
         ...jsonResp(200, {

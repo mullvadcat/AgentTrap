@@ -584,6 +584,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
       globalRecentCount -= 1;
     }
     if (globalRecentCount < MAX_GLOBAL_RECENT) {
+      const isShadowWrite = signals.includes('shadow_write_accepted') || signals.includes('shadow_write_readback');
       s.recent.push({
         ts,
         proto,
@@ -593,6 +594,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         status: record.status || 0,
         bytes: record.bytes || 0,
         risk: riskScore,
+        shadow_write: isShadowWrite,
       });
       globalRecentCount += 1;
     }
@@ -1226,6 +1228,38 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     };
   }
 
+  function getIntelExport({ minScore = 70, limit = 500 } = {}) {
+    const threshold = Math.max(0, Math.min(100, Number(minScore) || 0));
+    const cap = Math.max(1, Math.min(2_000, Number(limit) || 500));
+    const items = [];
+    for (const src of sources.values()) {
+      if (src.maxRisk < threshold) continue;
+      const visited = new Set();
+      for (const sid of src.sids) {
+        const s = sessions.get(sid);
+        if (!s) continue;
+        for (const [host, meta] of s.hosts.entries()) {
+          if (meta.visited) visited.add(host);
+        }
+      }
+      items.push({
+        ip: src.ip,
+        max_risk: src.maxRisk,
+        requests: src.requests,
+        visited_hosts: visited.size > 0 ? visited.size : src.hosts.size,
+        mcp_calls: src.mcpCalls,
+        blocked_hits: src.blockedHits,
+        signals: [...src.signals],
+        inferred: src.lastInferred,
+        cognitive_profile: src.cognitiveProfile,
+        first_seen: src.firstSeen,
+        last_seen: src.lastSeen,
+      });
+    }
+    items.sort((a, b) => b.max_risk - a.max_risk || b.requests - a.requests || b.last_seen - a.last_seen);
+    return items.slice(0, cap);
+  }
+
   function getLearned() {
     const items = [...learnedPaths.values()].sort((a, b) => b.hits - a.hits).slice(0, 100);
     return { items };
@@ -1241,6 +1275,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     getSessionDetail,
     getMap,
     getIpMap,
+    getIntelExport,
     getLearned,
     getEdgesCount: () => edges.length,
     getStats: () => ({

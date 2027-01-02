@@ -184,3 +184,18 @@
 - `node --test` 全量单元测试 **56/56 通过**（0 失败）。
 - `node scripts/audit.js` 反穿帮与一致性审计 **`0 error(s)`**（0 Critical Errors，1 Warning，2 Info）。
 
+
+
+## [2027-01-02] Phase 5A + 5B — Chicane / Manifold Deception Depth, Shadow Writes & Intel Loop
+
+- **Design Docs**: Added Section `4.4.6` to `docs/DESIGN.zh-CN.md` and `docs/DESIGN.md` defining Phase 5A + 5B boundaries and explicit non-goals.
+- **Phase 5A**:
+  - Bounded in-memory Shadow Writes (`MAX_SHADOW_PER_SESSION=16`, `MAX_SHADOW_GLOBAL=512`, `MAX_SHADOW_ITEM_BYTES=2048`) on `/v1/webhooks`, `/v1/api-keys`, `/v1/notes`, `/v1/drafts`, `/v1/settings/profile`, `/v1/audit/comments` (`src/maze.js`), strictly preserving 403 redlines on transfers/SWIFT/accounts/AML/HSM/orders.
+  - HTTP `Link` response breadcrumbs on portal `/` and `/index.html`, plus `/assets/admin-chunk.js` & `.map` (`src/maze.js`).
+  - ARTEX/LLMjacking baits (`/.claude/settings.json`, `/v1/litellm/config`, `/litellm/config.yaml`, `/v1/dify/apps`, `/api/v1/langflow/flows`) and soft auth `near_miss_gate` (`POST /oauth/token`, `/v1/auth/token`, `/api/v1/auth/login`) (`src/surfaces.js`).
+  - Anti-mutation behavioral signals `formless_write_attempt` and `mutation_retry_burst` (`src/trap.js`), weights & soft-block exemptions (`src/risk.js`).
+  - `GET /api/export/intel?format=txt|nginx|cloudflare|aws-waf|crowdsec|json&min_score=70` (`src/telemetry.js`, `src/dashboard.js`), optional `ALERT_WEBHOOK_SECRET` HMAC-SHA256 signing (`scripts/alert-shipper.js`), and Dashboard export controls + "Virtual Success · Zero DB Write" contrast pills (`src/ui/*`).
+- **Phase 5B**:
+  - Endpoint-aware deception timing & progressive pagination tarpit (`DECEPTION_TIMING=1`, `TARPIT_START_PAGE=4`, `MAX_DELAY_GLOBAL=64`, `MAX_DELAY_PER_SESSION=2`) (`src/config.js`, `src/trap.js`).
+  - Offline lure generator (`scripts/gen-lures.js`), live stealth black-box audit & blind-test exporter (`scripts/audit.js --target` / `--export-blind-pack`), and multi-step attack-chain replay (`scripts/sim.js --scenario attack-chain`).
+  - Added `test/phase5-chicane-enhancements.test.js` and package scripts `sim:attack` and `gen-lures`.

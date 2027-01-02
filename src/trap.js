@@ -25,11 +25,54 @@ const VELOCITY_WINDOW_MS = 10_000;
 const RATE_FLUSH_INTERVAL_MS = 60_000;
 const OODA_WINDOW_MS = 25_000;
 const RETRY_WINDOW_MS = 60_000;
+const MUTATION_WINDOW_MS = 60_000;
 const PIVOT_WINDOW_MS = 600_000;
 const MARATHON_WINDOW_MS = 3_600_000;
+const MAX_DELAY_GLOBAL = 64;
+const MAX_DELAY_PER_SESSION = 2;
+const TARPIT_START_PAGE = 4;
 const SOURCEMAP_RE = /\.m?js\.map$/i;
-const SENSITIVE_PATH_RE = /^\/(?:login|auth|oauth|admin|v1\/secret|v1\/kms|\.env|\.aws|secrets\.json|firebase\.json|application-production\.yml|\.claude|\.cursor|mcp|graphql|_diag)/i;
-const AI_CRED_PATH_RE = /^\/(?:\.claude\/\.credentials\.json|agents\.md|claude\.md|codex\.md|\.cursor\/mcp\.json|\.aws\/credentials)$/i;
+const SENSITIVE_PATH_RE = /^\/(?:login|auth|oauth|admin|v1\/secret|v1\/kms|v1\/litellm|v1\/dify|v1\/webhooks|v1\/api-keys|\.env|\.aws|secrets\.json|firebase\.json|application-production\.yml|\.claude|\.cursor|mcp|graphql|_diag)/i;
+const AI_CRED_PATH_RE = /^\/(?:\.claude\/\.credentials\.json|\.claude\/settings\.json|agents\.md|claude\.md|codex\.md|\.cursor\/mcp\.json|\.aws\/credentials)$/i;
+
+function canonicalizePath(rawPath) {
+  let p = String(rawPath || '/').split('?')[0];
+  try {
+    p = decodeURIComponent(p);
+  } catch {
+    // keep raw segment
+  }
+  return p.replace(/\/{2,}/g, '/').toLowerCase().slice(0, 96) || '/';
+}
+
+function computeDeceptionDelayMs({ subPath, method, query, profile }) {
+  const lower = String(subPath || '/').toLowerCase();
+  const jitter = crypto.randomInt(0, 21);
+  if (lower === '/.env' || lower === '/robots.txt' || lower.startsWith('/assets/')) {
+    return 5 + Math.min(15, jitter);
+  }
+  if (lower === '/portal/api/dataset' || lower === '/v1/kyc/export') {
+    const pageRaw = Number.parseInt(String(query?.page || '1'), 10);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+    if (page < TARPIT_START_PAGE) {
+      return 15 + jitter;
+    }
+    return Math.min(2_500, 150 + (page - (TARPIT_START_PAGE - 1)) * 180 + jitter);
+  }
+  if (
+    lower.startsWith('/oauth/') ||
+    lower === '/mcp' ||
+    lower.startsWith('/v1/secret') ||
+    lower.startsWith('/v1/kms') ||
+    lower.startsWith('/v1/webhooks') ||
+    lower.startsWith('/v1/api-keys') ||
+    lower.startsWith('/v1/reports') ||
+    method === 'POST'
+  ) {
+    return 70 + crypto.randomInt(0, 121);
+  }
+  return Math.max(0, profile?.paceMs || 20);
+}
 
 const CRAWLER_EXPECTED_ASNS = Object.freeze({
   googlebot: new Set([15169, 396982]),
@@ -59,7 +102,9 @@ function createBehaviorTracker() {
         retries: new Map(), // "path\0hash" -> ts[]
         sensitiveHits: [], // ts[]
         sourcemaps: [], // ts[]
+        pathVariants: new Map(), // canonicalPath -> Map<"METHOD|rawPath", ts>
         lastBrowserAt: 0,
+        lastGetPageAt: 0,
       };
     } else {
       windows.delete(key);
@@ -68,18 +113,60 @@ function createBehaviorTracker() {
     return w;
   }
 
-  function evaluateAndRecord({ netKey, sid, nowMs, subPath, status = 0, bodyHash = '', fpResult }) {
+  function evaluateAndRecord({ netKey, sid, nowMs, method = 'GET', rawPath = '', subPath, status = 0, bodyHash = '', fpResult }) {
     const signals = new Set();
     const keys = [netKey];
     if (sid && sid !== '00000000') keys.push(`sid:${sid}`);
     const lowerPath = String(subPath || '/').toLowerCase();
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const isMutating = upperMethod === 'POST' || upperMethod === 'PUT' || upperMethod === 'PATCH' || upperMethod === 'DELETE';
+    const isGetPage =
+      upperMethod === 'GET' &&
+      (lowerPath === '/' ||
+        lowerPath === '/index.html' ||
+        lowerPath.startsWith('/assets/') ||
+        lowerPath === '/openapi.json' ||
+        lowerPath === '/internal/openapi.json');
     const isSourcemap = SOURCEMAP_RE.test(lowerPath);
     const isSensitive = SENSITIVE_PATH_RE.test(lowerPath);
     const is4xx = status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
     const isMalformed = status === 400 || status === 422;
+    const canonPath = canonicalizePath(rawPath || subPath);
+    const variantKey = `${upperMethod}|${String(rawPath || subPath).slice(0, 128)}`;
 
     for (const key of keys) {
       const w = getWin(key);
+
+      // Formless write attempt: mutating /v1/* or /api/* (non-MCP) with no prior GET page/schema
+      if (isGetPage) {
+        w.lastGetPageAt = nowMs;
+      } else if (
+        isMutating &&
+        lowerPath !== '/mcp' &&
+        (lowerPath.startsWith('/v1/') || lowerPath.startsWith('/api/')) &&
+        w.lastGetPageAt === 0
+      ) {
+        signals.add('formless_write_attempt');
+      }
+
+      // Same-path multi-encoding / multi-method mutation retry burst (>= 4 variants in 60s)
+      if (canonPath && canonPath !== '/') {
+        let vMap = w.pathVariants.get(canonPath);
+        if (!vMap) {
+          if (w.pathVariants.size >= 24) {
+            const oldestC = w.pathVariants.keys().next().value;
+            w.pathVariants.delete(oldestC);
+          }
+          vMap = new Map();
+          w.pathVariants.set(canonPath, vMap);
+        }
+        const mCutoff = nowMs - MUTATION_WINDOW_MS;
+        for (const [vk, vt] of vMap.entries()) {
+          if (vt < mCutoff) vMap.delete(vk);
+        }
+        if (vMap.size < 16) vMap.set(variantKey, nowMs);
+        if (vMap.size >= 4) signals.add('mutation_retry_burst');
+      }
 
       // Browser -> Script pivot check
       if (fpResult?.observed?.browser_ua) {
@@ -302,6 +389,8 @@ export async function createTrapServer({
   const buckets = new Map();
   const sessionState = new Map();
   const activePerClient = new Map();
+  const activeDelaysBySid = new Map();
+  let activeDelaysTotal = 0;
   let activeTotal = 0;
   let reqSeq = 0;
 
@@ -654,6 +743,7 @@ export async function createTrapServer({
           subPath: target.subPath,
           headers: req.headers,
           query: target.query,
+          bodyBuf,
           hostLabel: target.hostLabel,
           sid,
           nowMs,
@@ -680,6 +770,8 @@ export async function createTrapServer({
         netKey: clientKey,
         sid,
         nowMs,
+        method,
+        rawPath: String(req.url || target.subPath || '/').split('?')[0],
         subPath: target.subPath,
         status: result.status,
         bodyHash,
@@ -711,8 +803,23 @@ export async function createTrapServer({
         sCtx.uncensoredSignal = true;
       }
 
-      if (!disableJitter && profile?.paceMs > 0) {
-        await sleep(profile.paceMs);
+      if (!disableJitter) {
+        const delayMs = config.deceptionTiming
+          ? computeDeceptionDelayMs({ subPath: target.subPath, method, query: target.query, profile })
+          : (profile?.paceMs || 0);
+        const sidActive = activeDelaysBySid.get(sid) || 0;
+        if (delayMs > 0 && activeDelaysTotal < MAX_DELAY_GLOBAL && sidActive < MAX_DELAY_PER_SESSION) {
+          activeDelaysTotal += 1;
+          activeDelaysBySid.set(sid, sidActive + 1);
+          try {
+            await sleep(delayMs);
+          } finally {
+            activeDelaysTotal -= 1;
+            const rem = (activeDelaysBySid.get(sid) || 1) - 1;
+            if (rem <= 0) activeDelaysBySid.delete(sid);
+            else activeDelaysBySid.set(sid, rem);
+          }
+        }
       }
 
       const setCookies = [];
