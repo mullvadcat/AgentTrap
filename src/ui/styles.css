@@ -1083,6 +1083,27 @@ td.cell-time {
   color: #67e8f9;
 }
 
+.chip-count {
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  opacity: 0.78;
+  margin-left: 0.28rem;
+}
+
+.table-count-meta {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.48rem;
+  height: 28px;
+  border-radius: 5px;
+  background: rgba(15, 26, 47, 0.58);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+  white-space: nowrap;
+}
+
 .subview-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1097,7 +1118,7 @@ td.cell-time {
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
-  max-block-size: min(580px, 68vh);
+  max-block-size: max(360px, calc(100vh - 235px));
   container-type: inline-size;
   border: 1px solid rgba(56, 189, 248, 0.13);
   border-radius: 6px;
@@ -1140,6 +1161,7 @@ th, td {
 }
 
 tbody tr { transition: background 0.1s ease; }
+tbody tr.row-clickable { cursor: pointer; }
 tbody tr:hover td { background: rgba(34, 211, 238, 0.06); }
 td.mono { font-family: var(--mono); }
 td.cell-path {
@@ -1192,6 +1214,57 @@ dialog.forensic-drawer::backdrop {
   flex-direction: column;
   gap: 0.4rem;
   min-width: 0;
+}
+
+.drawer-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.drawer-back-btn,
+.drawer-copy-btn {
+  padding: 0.14rem 0.5rem;
+  font-size: 0.7rem;
+  font-family: var(--mono);
+  height: 24px;
+}
+
+.drawer-back-btn {
+  border-color: rgba(34, 211, 238, 0.42);
+  color: #67e8f9;
+  background: var(--cyan-dim);
+}
+
+.drawer-back-btn[hidden],
+.drawer-copy-btn[hidden] { display: none; }
+
+.drawer-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  padding: 0.42rem 0.65rem;
+  border-radius: 6px;
+  background: rgba(15, 26, 47, 0.56);
+  border: 1px solid rgba(56, 189, 248, 0.12);
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  color: var(--muted);
+}
+
+.drawer-meta-strip strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.drawer-loading {
+  text-align: center;
+  padding: 2rem 1rem;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.78rem;
 }
 
 .dialog-head h2 {
@@ -1341,6 +1414,10 @@ dialog.forensic-drawer::backdrop {
   display: block;
 }
 
+.drawer-map-svg.is-compact {
+  height: 155px;
+}
+
 .drawer-sessions-list {
   display: flex;
   flex-direction: column;
@@ -1389,7 +1466,7 @@ dialog.forensic-drawer::backdrop {
 
 .mini-event {
   display: grid;
-  grid-template-columns: 44px 38px minmax(0, 1fr) auto;
+  grid-template-columns: 44px 38px minmax(0, 1fr) auto auto;
   gap: 0.45rem;
   align-items: center;
   padding: 0.3rem 0.45rem;
@@ -1397,6 +1474,34 @@ dialog.forensic-drawer::backdrop {
   background: rgba(6, 11, 22, 0.65);
   font-family: var(--mono);
   font-size: 0.72rem;
+}
+
+.ev-path-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.32rem;
+  min-width: 0;
+}
+
+.ev-host-chip {
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  padding: 0.05rem 0.32rem;
+  border-radius: 3px;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #7dd3fc;
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ev-risk-slot {
+  min-width: 32px;
+  display: inline-flex;
+  justify-content: flex-end;
 }
 
 .ev-method { color: var(--cyan); font-weight: 700; }

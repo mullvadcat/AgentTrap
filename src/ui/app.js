@@ -141,9 +141,18 @@ const TEXT = {
     sessionsHeading: 'Observed Sessions',
     chipAll: 'All',
     chipAi: 'AI / Agent',
+    chipMultiHost: 'Multi-Host >1',
     chipHigh: 'High Risk ≥70',
     chipBlocked: 'Blocked',
     chipMcp: 'MCP',
+    noMatchingRows: 'No matching records',
+    copyBtn: 'Copy',
+    copiedBtn: 'Copied',
+    backToIp: '← Back to',
+    drawerLoading: 'Loading telemetry...',
+    firstSeenLbl: 'First',
+    lastSeenLbl: 'Last',
+    spanLbl: 'Span',
     searchIpPlaceholder: 'Filter IP, location, or path...',
     searchSidPlaceholder: 'Filter session, IP, or location...',
     riskAll: 'All Risks',
@@ -285,9 +294,18 @@ const TEXT = {
     sessionsHeading: '观测会话明细',
     chipAll: '全部',
     chipAi: 'AI / 自动化',
+    chipMultiHost: '多主机 >1',
     chipHigh: '高危 ≥70',
     chipBlocked: '已拦截',
     chipMcp: 'MCP 调用',
+    noMatchingRows: '暂无匹配记录',
+    copyBtn: '复制',
+    copiedBtn: '已复制',
+    backToIp: '← 返回',
+    drawerLoading: '正在加载取证数据...',
+    firstSeenLbl: '首次',
+    lastSeenLbl: '最近',
+    spanLbl: '跨度',
     searchIpPlaceholder: '搜索 IP、归属地或路径...',
     searchSidPlaceholder: '搜索会话 ID、IP 或归属地...',
     riskAll: '全部风险',
@@ -381,6 +399,10 @@ let exploreTarget = { kind: 'ip', value: '' };
 let activeMapSession = null;
 let activeMapIpData = null;
 let refreshTimer = null;
+let drawerReqSeq = 0;
+let drawerBackIp = null;
+let drawerCopyValue = '';
+let copyResetTimer = null;
 
 const tableState = {
   sources: { chip: 'all', sortKey: 'requests', sortDir: 'desc' },
@@ -429,6 +451,40 @@ function fmtDateTime(ts, { full = false } = {}) {
   const da = String(d.getDate()).padStart(2, '0');
   const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
   return full ? `${d.getFullYear()}-${mo}-${da} ${time}` : `${mo}-${da} ${time}`;
+}
+
+function formatSpan(firstMs, lastMs) {
+  const diff = Math.max(0, (Number(lastMs) || 0) - (Number(firstMs) || 0));
+  if (diff < 1000) return '<1s';
+  const sec = Math.floor(diff / 1000);
+  const days = Math.floor(sec / 86400);
+  const hrs = Math.floor((sec % 86400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  if (days > 0) return `${days}d ${hrs}h`;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${remSec}s`;
+  return `${remSec}s`;
+}
+
+function updateChipCounts(containerId, countsMap) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  for (const btn of container.querySelectorAll('.chip-btn')) {
+    const key = btn.getAttribute('data-chip');
+    const count = countsMap[key];
+    let badge = btn.querySelector('.chip-count');
+    if (count === undefined) {
+      if (badge) badge.remove();
+      continue;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'chip-count';
+      btn.appendChild(badge);
+    }
+    badge.textContent = fmtNum(count);
+  }
 }
 
 function makeTimeCell(ts) {
@@ -672,10 +728,46 @@ function buildDrawerBlock(title, contentEl) {
   return block;
 }
 
-function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) {
+function configureDrawerHeaderActions({ copyValue = '', backIp = null } = {}) {
+  const dict = tDict();
+  drawerCopyValue = copyValue || '';
+  drawerBackIp = backIp || null;
+  const copyBtn = document.getElementById('drawerCopyBtn');
+  if (copyBtn) {
+    copyBtn.hidden = !drawerCopyValue;
+    copyBtn.textContent = dict.copyBtn;
+  }
+  const backBtn = document.getElementById('drawerBackBtn');
+  if (backBtn) {
+    backBtn.hidden = !drawerBackIp;
+    if (drawerBackIp) {
+      backBtn.textContent = `${dict.backToIp} ${drawerBackIp}`;
+    }
+  }
+}
+
+function openDrawerLoading(title, opts = {}) {
   const dict = tDict();
   const dlg = document.getElementById('detailDialog');
   document.getElementById('dialogTitle').textContent = title;
+  configureDrawerHeaderActions(opts);
+  document.getElementById('dialogBadges').replaceChildren();
+  document.getElementById('dialogSummary').replaceChildren();
+  const sections = document.getElementById('dialogSections');
+  sections.replaceChildren();
+  const loading = document.createElement('div');
+  loading.className = 'drawer-loading';
+  loading.textContent = dict.drawerLoading;
+  sections.appendChild(loading);
+  document.getElementById('dialogBody').textContent = '';
+  if (typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
+}
+
+function showForensicDrawer(title, item, summaryPairs, payload, mapData = null, opts = {}) {
+  const dict = tDict();
+  const dlg = document.getElementById('detailDialog');
+  document.getElementById('dialogTitle').textContent = title;
+  configureDrawerHeaderActions(opts);
 
   // Badges header (GeoIP + Client Classification + Cognitive + Model Hint + Risk)
   const badges = document.getElementById('dialogBadges');
@@ -724,6 +816,34 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) 
   // Structured forensic sections
   const sections = document.getElementById('dialogSections');
   sections.replaceChildren();
+
+  // Compact First/Last/Span & Protocol distribution strip
+  if (item?.first_seen || item?.last_seen || item?.protocols) {
+    const strip = document.createElement('div');
+    strip.className = 'drawer-meta-strip';
+    const addMetaItem = (lbl, val, tip = '') => {
+      const sp = document.createElement('span');
+      const strong = document.createElement('strong');
+      strong.textContent = `${lbl} `;
+      sp.appendChild(strong);
+      sp.appendChild(document.createTextNode(val));
+      if (tip) sp.title = tip;
+      strip.appendChild(sp);
+    };
+    if (item.first_seen) addMetaItem(dict.firstSeenLbl, fmtDateTime(item.first_seen), fmtDateTime(item.first_seen, { full: true }));
+    if (item.last_seen) addMetaItem(dict.lastSeenLbl, fmtDateTime(item.last_seen), fmtDateTime(item.last_seen, { full: true }));
+    if (item.first_seen && item.last_seen) addMetaItem(dict.spanLbl, formatSpan(item.first_seen, item.last_seen));
+    if (item.protocols) {
+      addMetaItem(
+        'PROTO',
+        `HTTP ${fmtNum(item.protocols.http || 0)} · SSH ${fmtNum(item.protocols.ssh || 0)} · Redis ${fmtNum(item.protocols.redis || 0)}`,
+      );
+    }
+    if (Number.isFinite(item.bytes) && item.bytes > 0) {
+      addMetaItem('BYTES', fmtNum(item.bytes));
+    }
+    sections.appendChild(strip);
+  }
 
   // Embedded Attack Exploration Topology SVG
   const topoWrap = document.createElement('div');
@@ -775,7 +895,8 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) 
 
     const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svgEl.id = 'drawerMapSvg';
-    svgEl.setAttribute('class', 'drawer-map-svg');
+    const isCompact = mapData.nodes.length <= 1;
+    svgEl.setAttribute('class', isCompact ? 'drawer-map-svg is-compact' : 'drawer-map-svg');
     svgEl.setAttribute('viewBox', '0 0 800 420');
     svgEl.setAttribute('role', 'img');
     svgEl.setAttribute('aria-label', dict.secTopology);
@@ -856,6 +977,8 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) 
   if (Array.isArray(item?.sessions) && item.sessions.length > 0) {
     const sList = document.createElement('div');
     sList.className = 'drawer-sessions-list';
+    const shown = Math.min(15, item.sessions.length);
+    const totalSess = item.session_count ?? item.sessions.length;
     for (const sess of item.sessions.slice(0, 15)) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -874,10 +997,13 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) 
       btn.appendChild(reqEl);
       btn.appendChild(rEl);
       btn.appendChild(tmEl);
-      btn.addEventListener('click', () => void openSession(sess.sid));
+      btn.addEventListener('click', () => void openSession(sess.sid, { fromIp: item.ip || null }));
       sList.appendChild(btn);
     }
-    sections.appendChild(buildDrawerBlock(dict.secLinkedSessions, sList));
+    const sessHeading = totalSess > shown
+      ? `${dict.secLinkedSessions} (${fmtNum(shown)} / ${fmtNum(totalSess)})`
+      : `${dict.secLinkedSessions} (${fmtNum(totalSess)})`;
+    sections.appendChild(buildDrawerBlock(sessHeading, sList));
   }
 
   const recent = Array.isArray(item?.recent)
@@ -898,17 +1024,33 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) 
       const code = Number(ev.status) || 0;
       st.className = `ev-status ${code >= 400 ? 'st-err' : code >= 300 ? 'st-warn' : 'st-ok'}`;
       st.textContent = code > 0 ? String(code) : '—';
+      const pWrap = document.createElement('span');
+      pWrap.className = 'ev-path-wrap';
+      if (ev.host) {
+        const hChip = document.createElement('span');
+        hChip.className = 'ev-host-chip';
+        hChip.textContent = ev.host;
+        hChip.title = ev.host;
+        pWrap.appendChild(hChip);
+      }
       const p = document.createElement('span');
       p.className = 'ev-path';
-      const rawFull = `${ev.host ? `${ev.host}` : ''}${ev.path || '/'}`;
-      p.textContent = `${ev.host ? `${ev.host}` : ''}${formatDisplayPath(ev.path || '/')}`;
-      p.title = rawFull;
+      p.textContent = formatDisplayPath(ev.path || '/');
+      p.title = `${ev.host ? `${ev.host}` : ''}${ev.path || '/'}`;
+      pWrap.appendChild(p);
+      const rSlot = document.createElement('span');
+      rSlot.className = 'ev-risk-slot';
+      if ((ev.risk || 0) >= 40) {
+        rSlot.appendChild(makeRiskBadge(ev.risk, code === 403));
+      }
       const tm = document.createElement('span');
       tm.className = 'ev-time';
-      tm.textContent = fmtTime(ev.ts);
+      tm.textContent = fmtDateTime(ev.ts);
+      tm.title = fmtDateTime(ev.ts, { full: true });
       row.appendChild(m);
       row.appendChild(st);
-      row.appendChild(p);
+      row.appendChild(pWrap);
+      row.appendChild(rSlot);
       row.appendChild(tm);
       list.appendChild(row);
     }
@@ -916,14 +1058,17 @@ function showForensicDrawer(title, item, summaryPairs, payload, mapData = null) 
   }
 
   document.getElementById('dialogBody').textContent = JSON.stringify(payload, null, 2);
-  if (typeof dlg.showModal === 'function') dlg.showModal();
+  if (typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
 }
 
 async function openSource(ip) {
+  const reqId = ++drawerReqSeq;
+  openDrawerLoading(`IP ${ip}`, { copyValue: ip, backIp: null });
   const [res, mapRes] = await Promise.all([
     fetch(`/api/sources/${encodeURIComponent(ip)}`),
     fetch(`/api/map/ip/${encodeURIComponent(ip)}`),
   ]);
+  if (reqId !== drawerReqSeq) return;
   if (res.status === 401) {
     window.location.href = '/login';
     return;
@@ -931,11 +1076,12 @@ async function openSource(ip) {
   if (!res.ok) return;
   const det = await res.json();
   const mapData = mapRes.ok ? await mapRes.json() : null;
+  if (reqId !== drawerReqSeq) return;
   const dict = tDict();
   const summaryPairs = [
     [dict.colReqs, fmtNum(det.requests)],
     [dict.colHosts, fmtNum(mapData?.visited_hosts ?? det.hosts?.length ?? 0)],
-    [dict.colSessionsCount, fmtNum(det.sessions?.length || 0)],
+    [dict.colSessionsCount, fmtNum(det.session_count ?? det.sessions?.length ?? 0)],
     [dict.colMcp, fmtNum(det.mcp_calls)],
     [dict.colMaxRisk, String(det.max_risk ?? 0)],
     [dict.colBlocked, fmtNum(det.blocked_hits)],
@@ -947,14 +1093,17 @@ async function openSource(ip) {
       [dict.eCost, `$${Number(det.estimated.low_usd || 0).toFixed(4)} - $${Number(det.estimated.high_usd || 0).toFixed(4)}`],
     );
   }
-  showForensicDrawer(`IP ${det.ip}`, det, summaryPairs, det, mapData);
+  showForensicDrawer(`IP ${det.ip}`, det, summaryPairs, det, mapData, { copyValue: det.ip, backIp: null });
 }
 
-async function openSession(sid) {
+async function openSession(sid, { fromIp = null } = {}) {
+  const reqId = ++drawerReqSeq;
+  openDrawerLoading(`Session ${sid}`, { copyValue: sid, backIp: fromIp });
   const [detRes, mapRes] = await Promise.all([
     fetch(`/api/sessions/${encodeURIComponent(sid)}`),
     fetch(`/api/map/${encodeURIComponent(sid)}`),
   ]);
+  if (reqId !== drawerReqSeq) return;
   if (detRes.status === 401) {
     window.location.href = '/login';
     return;
@@ -968,7 +1117,9 @@ async function openSession(sid) {
   }
   if (detRes.ok) {
     const det = await detRes.json();
+    if (reqId !== drawerReqSeq) return;
     const dict = tDict();
+    const resolvedBackIp = fromIp || (Array.isArray(det.ips) && det.ips[0]) || null;
     showForensicDrawer(
       `Session ${det.sid}`,
       det,
@@ -978,10 +1129,11 @@ async function openSession(sid) {
         [dict.colHosts, fmtNum(det.observed?.unique_hosts || 0)],
         [dict.colMcp, fmtNum(det.observed?.mcp_calls || 0)],
         [dict.colRisk, String(det.max_risk ?? 0)],
-        ['Duration', `${Math.round((det.duration_ms || 0) / 1000)}s`],
+        ['Duration', formatSpan(det.first_seen, det.last_seen)],
       ],
       det,
       mapData,
+      { copyValue: det.sid, backIp: resolvedBackIp },
     );
   }
 }
@@ -1107,18 +1259,34 @@ function renderSourcesTable() {
   const query = (document.getElementById('sourceSearch')?.value || '').trim().toLowerCase();
   const minRisk = Number(document.getElementById('sourceRiskFilter')?.value || 0);
 
-  const rows = (lastOverview?.sources_top || [])
+  const allSources = lastOverview?.sources_top || [];
+  updateChipCounts('sourceQuickChips', {
+    all: allSources.length,
+    ai: allSources.filter((s) => resolveClientClassification(s).isAi).length,
+    multi_host: allSources.filter((s) => Number(s.visited_hosts ?? s.hosts_count ?? 0) > 1).length,
+    high: allSources.filter((s) => (s.max_risk || 0) >= 70).length,
+    blocked: allSources.filter((s) => (s.blocked_hits || 0) > 0).length,
+  });
+
+  const rows = allSources
     .filter((s) => {
       if ((s.max_risk || 0) < minRisk) return false;
       if (st.chip === 'high' && (s.max_risk || 0) < 70) return false;
+      if (st.chip === 'multi_host' && Number(s.visited_hosts ?? s.hosts_count ?? 0) <= 1) return false;
       if (st.chip === 'blocked' && (s.blocked_hits || 0) <= 0) return false;
       if (st.chip === 'ai' && !resolveClientClassification(s).isAi) return false;
       if (!query) return true;
       const geoStr = `${s.geo?.label || ''} ${s.geo?.label_en || ''} ${s.geo?.org || ''}`.toLowerCase();
+      const clsStr = resolveClientClassification(s).text.toLowerCase();
+      const sigStr = Array.isArray(s.signals) ? s.signals.join(' ').toLowerCase() : '';
+      const uaStr = String(s.last_ua || '').toLowerCase();
       return (
         s.ip.toLowerCase().includes(query) ||
         String(s.last_path || '').toLowerCase().includes(query) ||
-        geoStr.includes(query)
+        geoStr.includes(query) ||
+        clsStr.includes(query) ||
+        sigStr.includes(query) ||
+        uaStr.includes(query)
       );
     })
     .sort((a, b) => {
@@ -1127,8 +1295,29 @@ function renderSourcesTable() {
       return st.sortDir === 'asc' ? av - bv : bv - av;
     });
 
+  const countMeta = document.getElementById('sourcesCountMeta');
+  if (countMeta) {
+    const totalIps = lastOverview?.observed?.unique_ips ?? allSources.length;
+    countMeta.textContent = currentLang === 'zh-CN'
+      ? `显示 ${fmtNum(rows.length)} / ${fmtNum(allSources.length)}（共 ${fmtNum(totalIps)} IP）`
+      : `${fmtNum(rows.length)} / ${fmtNum(allSources.length)} (${fmtNum(totalIps)} total)`;
+  }
+
+  if (rows.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 12;
+    td.className = 'empty-state';
+    td.textContent = dict.noMatchingRows;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
   for (const s of rows) {
     const tr = document.createElement('tr');
+    tr.className = 'row-clickable';
+    tr.addEventListener('click', () => void openSource(s.ip));
     const ipTd = document.createElement('td');
     ipTd.className = 'mono';
     ipTd.textContent = s.ip;
@@ -1184,7 +1373,10 @@ function renderSourcesTable() {
     btn.type = 'button';
     btn.className = 'ctrl-btn';
     btn.textContent = dict.viewBtn;
-    btn.addEventListener('click', () => void openSource(s.ip));
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void openSource(s.ip);
+    });
     actTd.appendChild(btn);
     tr.appendChild(actTd);
 
@@ -1203,7 +1395,15 @@ function renderSessionsTable() {
   const query = (document.getElementById('sessionSearch')?.value || '').trim().toLowerCase();
   const minRisk = Number(document.getElementById('sessionRiskFilter')?.value || 0);
 
-  const rows = (lastOverview?.sessions_summary || [])
+  const allSessions = lastOverview?.sessions_summary || [];
+  updateChipCounts('sessionQuickChips', {
+    all: allSessions.length,
+    ai: allSessions.filter((s) => resolveClientClassification(s).isAi).length,
+    high: allSessions.filter((s) => (s.max_risk || 0) >= 70).length,
+    mcp: allSessions.filter((s) => (s.mcp_calls || 0) > 0).length,
+  });
+
+  const rows = allSessions
     .filter((s) => {
       if ((s.max_risk || 0) < minRisk) return false;
       if (st.chip === 'high' && (s.max_risk || 0) < 70) return false;
@@ -1212,7 +1412,19 @@ function renderSessionsTable() {
       if (!query) return true;
       const ipStr = Array.isArray(s.ips) ? s.ips.join(' ').toLowerCase() : '';
       const geoStr = `${s.geo?.label || ''} ${s.geo?.label_en || ''} ${s.geo?.org || ''}`.toLowerCase();
-      return s.sid.toLowerCase().includes(query) || ipStr.includes(query) || geoStr.includes(query);
+      const clsStr = resolveClientClassification(s).text.toLowerCase();
+      const sigStr = Array.isArray(s.signals) ? s.signals.join(' ').toLowerCase() : '';
+      const uaStr = String(s.last_ua || '').toLowerCase();
+      const pathStr = String(s.last_path || '').toLowerCase();
+      return (
+        s.sid.toLowerCase().includes(query) ||
+        ipStr.includes(query) ||
+        geoStr.includes(query) ||
+        clsStr.includes(query) ||
+        sigStr.includes(query) ||
+        uaStr.includes(query) ||
+        pathStr.includes(query)
+      );
     })
     .sort((a, b) => {
       const av = Number(a[st.sortKey]) || 0;
@@ -1220,8 +1432,29 @@ function renderSessionsTable() {
       return st.sortDir === 'asc' ? av - bv : bv - av;
     });
 
+  const countMeta = document.getElementById('sessionsCountMeta');
+  if (countMeta) {
+    const totalSess = lastOverview?.observed?.observed_sessions ?? allSessions.length;
+    countMeta.textContent = currentLang === 'zh-CN'
+      ? `显示 ${fmtNum(rows.length)} / ${fmtNum(allSessions.length)}（共 ${fmtNum(totalSess)} 会话）`
+      : `${fmtNum(rows.length)} / ${fmtNum(allSessions.length)} (${fmtNum(totalSess)} total)`;
+  }
+
+  if (rows.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 9;
+    td.className = 'empty-state';
+    td.textContent = dict.noMatchingRows;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
   for (const s of rows) {
     const tr = document.createElement('tr');
+    tr.className = 'row-clickable';
+    tr.addEventListener('click', () => void openSession(s.sid));
     const sidTd = document.createElement('td');
     sidTd.className = 'mono';
     sidTd.textContent = s.sid;
@@ -1258,7 +1491,10 @@ function renderSessionsTable() {
     btn.type = 'button';
     btn.className = 'ctrl-btn';
     btn.textContent = dict.viewBtn;
-    btn.addEventListener('click', () => void openSession(s.sid));
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void openSession(s.sid);
+    });
     actTd.appendChild(btn);
     tr.appendChild(actTd);
     tbody.appendChild(tr);
@@ -1930,6 +2166,30 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
     body: '{}',
   });
   window.location.href = '/login';
+});
+
+// Dialog header actions (back to parent IP, copy IP/SID)
+document.getElementById('drawerBackBtn')?.addEventListener('click', () => {
+  if (drawerBackIp) void openSource(drawerBackIp);
+});
+document.getElementById('drawerCopyBtn')?.addEventListener('click', async () => {
+  if (!drawerCopyValue) return;
+  const copyBtn = document.getElementById('drawerCopyBtn');
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(drawerCopyValue);
+    }
+  } catch {
+    // clipboard may be blocked in non-secure contexts
+  }
+  if (copyBtn) {
+    const dict = tDict();
+    copyBtn.textContent = dict.copiedBtn;
+    if (copyResetTimer) clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      copyBtn.textContent = tDict().copyBtn;
+    }, 1500);
+  }
 });
 
 // Dialog close & Safari light-dismiss fallback

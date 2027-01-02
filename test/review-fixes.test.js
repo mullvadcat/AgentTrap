@@ -667,8 +667,53 @@ test('Overview: hybrid global_topology includes deep explorers, risk_feed dedupl
   assert.match(indexHtml, /id="viewModeSessionsBtn"/);
   assert.match(indexHtml, /id="subViewIps"/);
   assert.match(indexHtml, /id="subViewSessions"/);
+  assert.match(indexHtml, /data-chip="multi_host"/);
+  assert.match(indexHtml, /id="drawerBackBtn"/);
+  assert.match(indexHtml, /id="drawerCopyBtn"/);
+  assert.match(indexHtml, /id="sourcesCountMeta"/);
+  assert.match(indexHtml, /id="sessionsCountMeta"/);
   const appJs = await fs.readFile(path.join(ROOT, 'src', 'ui', 'app.js'), 'utf8');
   assert.match(appJs, /drawerMapSvg/);
   assert.match(appJs, /setTrackingView/);
   assert.match(appJs, /secLinkedSessions/);
+  assert.match(appJs, /drawerReqSeq/);
+});
+
+test('getSourceDetail: returns exact session_count > 20, sorts sessions by requests desc, and keeps recent risk', () => {
+  const telemetry = createTelemetry();
+  const ip = '198.51.100.200';
+  // 25 single-request recent sessions
+  for (let i = 0; i < 25; i += 1) {
+    telemetry.ingest({
+      ts: 10_000 + i * 100,
+      sid: `s${String(i).padStart(7, '0')}`,
+      ip,
+      host: 'www',
+      method: 'GET',
+      path: '/ping',
+      status: 200,
+      bytes: 32,
+      risk: { score: 15, decision: 'allow' },
+    });
+  }
+  // 1 older high-value multi-request session
+  for (let j = 0; j < 5; j += 1) {
+    telemetry.ingest({
+      ts: 1_000 + j * 100,
+      sid: 'highval1',
+      ip,
+      host: 'www',
+      method: 'POST',
+      path: '/mcp',
+      status: 200,
+      bytes: 128,
+      risk: { score: 85, decision: 'tarpit' },
+    });
+  }
+  const det = telemetry.getSourceDetail(ip);
+  assert.equal(det.session_count, 26);
+  assert.equal(det.sessions.length, 20);
+  assert.equal(det.sessions[0].sid, 'highval1');
+  assert.equal(det.sessions[0].requests, 5);
+  assert.ok(det.recent.some((ev) => ev.risk === 85));
 });

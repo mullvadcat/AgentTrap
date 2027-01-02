@@ -592,6 +592,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         path: record.path || '',
         status: record.status || 0,
         bytes: record.bytes || 0,
+        risk: riskScore,
       });
       globalRecentCount += 1;
     }
@@ -747,7 +748,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
     for (const src of sortedSources) {
       visitedHostsMap.set(src.ip, getVisitedHostsCount(src));
     }
-    const sourcesTop = sortedSources.slice(0, 50).map((src) => ({
+    const sourcesTop = sortedSources.slice(0, 200).map((src) => ({
       ip: src.ip,
       requests: src.requests,
       sessions: src.sids.size,
@@ -906,7 +907,7 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         edges: topoEdges,
         linked_clusters: clusters.slice(0, 12),
       },
-      sessions_summary: [...sessions.values()].slice(-50).reverse().map((s) => ({
+      sessions_summary: [...sessions.values()].slice(-150).reverse().map((s) => ({
         sid: s.sid,
         ips: [...s.ips],
         requests: s.requests,
@@ -949,11 +950,14 @@ export function createTelemetry({ eventWriter = null, alerter = null } = {}) {
         recentAll.push({ sid: s.sid, ...item });
       }
     }
-    memberSessions.sort((a, b) => b.last_seen - a.last_seen);
+    memberSessions.sort(
+      (a, b) => b.requests - a.requests || b.max_risk - a.max_risk || b.last_seen - a.last_seen,
+    );
     recentAll.sort((a, b) => b.ts - a.ts);
     return {
       ip: src.ip,
       requests: src.requests,
+      session_count: src.sids.size,
       bytes: src.bytes,
       mcp_calls: src.mcpCalls,
       max_risk: src.maxRisk,

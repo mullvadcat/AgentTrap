@@ -211,10 +211,12 @@
             <div class="quick-chips" id="sourceQuickChips" role="group" aria-label="Source quick filters">
               <button type="button" class="chip-btn active" data-chip="all" data-i18n="chipAll">All</button>
               <button type="button" class="chip-btn" data-chip="ai" data-i18n="chipAi">AI / Agent</button>
+              <button type="button" class="chip-btn" data-chip="multi_host" data-i18n="chipMultiHost">Multi-Host &gt;1</button>
               <button type="button" class="chip-btn" data-chip="high" data-i18n="chipHigh">High Risk ≥70</button>
               <button type="button" class="chip-btn" data-chip="blocked" data-i18n="chipBlocked">Blocked</button>
             </div>
             <div class="filter-bar">
+              <span id="sourcesCountMeta" class="table-count-meta"></span>
               <input type="search" id="sourceSearch" class="ctrl-input" data-i18n-placeholder="searchIpPlaceholder" placeholder="Filter IP, location, or path...">
               <select id="sourceRiskFilter" class="ctrl-select" aria-label="Risk filter">
                 <option value="0" data-i18n="riskAll">All Risks</option>
@@ -255,6 +257,7 @@
               <button type="button" class="chip-btn" data-chip="mcp" data-i18n="chipMcp">MCP</button>
             </div>
             <div class="filter-bar">
+              <span id="sessionsCountMeta" class="table-count-meta"></span>
               <input type="search" id="sessionSearch" class="ctrl-input" data-i18n-placeholder="searchSidPlaceholder" placeholder="Filter session, IP, or location...">
               <select id="sessionRiskFilter" class="ctrl-select" aria-label="Session risk filter">
                 <option value="0" data-i18n="riskAll">All Risks</option>
@@ -295,7 +298,11 @@
     <div class="drawer-shell">
       <div class="dialog-head">
         <div class="drawer-title-wrap">
-          <h2 id="dialogTitle">Detail</h2>
+          <div class="drawer-title-line">
+            <button type="button" id="drawerBackBtn" class="ctrl-btn drawer-back-btn" hidden></button>
+            <h2 id="dialogTitle">Detail</h2>
+            <button type="button" id="drawerCopyBtn" class="ctrl-btn drawer-copy-btn" data-i18n="copyBtn" hidden>Copy</button>
+          </div>
           <div id="dialogBadges" class="drawer-badges"></div>
         </div>
         <button type="button" id="closeDialogBtn" class="ctrl-btn" data-i18n="close">Close</button>
